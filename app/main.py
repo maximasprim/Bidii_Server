@@ -28,6 +28,8 @@ from app.routers import (
     admin_notifications,
     admin_product_routing,
     admin_role_permissions,
+    admin_tasks,
+    admin_training,
     branches,
     careers,
     contact,
@@ -199,10 +201,30 @@ def _migrate_schema() -> None:
         if "model_fallback_note" not in columns:
             statements.append("ALTER TABLE ats_batch_jobs ADD COLUMN model_fallback_note TEXT")
 
+    # Tasks module: columns added after the tasks table first shipped (create_all never adds columns to an existing table).
+    if "tasks" in existing_tables:
+        columns = {c["name"] for c in inspector.get_columns("tasks")}
+        if "source_type" not in columns:
+            statements.append("ALTER TABLE tasks ADD COLUMN source_type VARCHAR(30)")
+        if "source_id" not in columns:
+            statements.append("ALTER TABLE tasks ADD COLUMN source_id VARCHAR(36)")
+        if "last_reminded_on" not in columns:
+            statements.append("ALTER TABLE tasks ADD COLUMN last_reminded_on DATE")
+    if "contact_messages" in existing_tables:
+        columns = {c["name"] for c in inspector.get_columns("contact_messages")}
+        if "handled_at" not in columns:
+            statements.append("ALTER TABLE contact_messages ADD COLUMN handled_at TIMESTAMP WITH TIME ZONE")
+        if "handled_by_id" not in columns:
+            statements.append("ALTER TABLE contact_messages ADD COLUMN handled_by_id VARCHAR(36)")
+
     if not statements:
         return
 
     with engine.begin() as conn:
+        if engine.dialect.name == "postgresql":
+            # If another session (e.g. the deployed server starting at the same moment) holds a lock on one of these
+            # tables, fail with a clear error after 15s instead of waiting forever with no output.
+            conn.execute(text("SET LOCAL lock_timeout = '15s'"))
         for statement in statements:
             conn.execute(text(statement))
     logger.info("Applied %d schema migration statement(s): %s", len(statements), statements)
@@ -210,7 +232,7 @@ def _migrate_schema() -> None:
 
 def _migrate_loan_status_enum() -> None:
     """
-    Adds the "assigned" LoanApplicationStatus value to the database.
+    Adds the "assigned", "in_progress" and "withdrawn" LoanApplicationStatus values to the database.
 
     On SQLite (local dev, this project's tests) the `status` column is a
     plain VARCHAR with no DB-level constraint - the Python enum is the
@@ -254,9 +276,11 @@ def _migrate_loan_status_enum() -> None:
         if not enum_type_name:
             return  # Table/column doesn't exist yet - Base.metadata.create_all above will have made it correctly already.
 
-        with engine.begin() as conn:
-            conn.execute(text(f'ALTER TYPE "{enum_type_name}" ADD VALUE IF NOT EXISTS \'assigned\''))
-        logger.info("Confirmed Postgres enum type %r includes 'assigned'.", enum_type_name)
+        # One statement per transaction (ADD VALUE can't share one with other work on older Postgres).
+        for value in ("assigned", "in_progress", "withdrawn"):
+            with engine.begin() as conn:
+                conn.execute(text(f'ALTER TYPE "{enum_type_name}" ADD VALUE IF NOT EXISTS \'{value}\''))
+        logger.info("Confirmed Postgres enum type %r includes 'assigned', 'in_progress' and 'withdrawn'.", enum_type_name)
     except Exception:
         logger.exception(
             "Couldn't confirm/add the 'assigned' loan application status on Postgres - "
@@ -319,6 +343,48 @@ _migrate_ats_audit_action_enum()
 _migrate_schema()
 
 
+def _backfill_auto_tasks() -> None:
+    """
+    One-off catch-up so work that was already open before Tasks existed shows up on people's lists.
+
+    Runs in a background thread so a big backlog (or a slow database connection) can never hold up the app
+    starting, and takes a database-wide lock so two servers starting together (say your laptop and Render)
+    don't both create the same tasks.
+    """
+    import threading
+
+    def _run() -> None:
+        from sqlalchemy import text
+
+        from app.services.auto_tasks import backfill_open_work
+
+        lock_conn = None
+        try:
+            if engine.dialect.name == "postgresql":
+                lock_conn = engine.connect()
+                if not lock_conn.execute(text("SELECT pg_try_advisory_lock(727001)")).scalar():
+                    logger.info("Automatic-task backfill is already running elsewhere - skipping.")
+                    return
+            db = SessionLocal()
+            try:
+                logger.info("Automatic-task backfill started (in the background).")
+                backfill_open_work(db)
+                logger.info("Automatic-task backfill finished.")
+            finally:
+                db.close()
+        except Exception:
+            logger.exception("Automatic-task backfill failed (the rest of the app is unaffected).")
+        finally:
+            if lock_conn is not None:
+                try:
+                    lock_conn.execute(text("SELECT pg_advisory_unlock(727001)"))
+                except Exception:
+                    pass
+                lock_conn.close()
+
+    threading.Thread(target=_run, name="auto-task-backfill", daemon=True).start()
+
+
 def _bootstrap_first_admin() -> None:
     """
     Seeds one admin user from ADMIN_USERNAME/ADMIN_PASSWORD in .env, but
@@ -349,6 +415,7 @@ def _bootstrap_first_admin() -> None:
 
 
 _bootstrap_first_admin()
+_backfill_auto_tasks()
 
 
 def _bootstrap_loan_tiers() -> None:
@@ -500,6 +567,8 @@ app.include_router(admin_notifications.router)
 app.include_router(branches.router)
 app.include_router(admin_branches.router)
 app.include_router(admin_product_routing.router)
+app.include_router(admin_tasks.router)
+app.include_router(admin_training.router)
 
 if settings.performance_module_enabled:
     from app.routers import (

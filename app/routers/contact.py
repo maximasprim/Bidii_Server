@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models.contact import ContactMessage
 from app.schemas.contact import ContactCreate, ContactCreateResponse, ContactRead
+from app.services.auto_tasks import sync_contact_message
 
 logger = logging.getLogger("bidii.contact")
 
@@ -31,5 +32,6 @@ def submit_contact_message(payload: ContactCreate, db: Session = Depends(get_db)
     db.refresh(record)
 
     logger.info("New contact message from %s <%s> (subject=%s)", record.name, record.email, record.subject.value)
+    sync_contact_message(db, record)  # a "Reply to ..." task for the people who handle messages; never raises
 
     return ContactCreateResponse(data=ContactRead.model_validate(record))

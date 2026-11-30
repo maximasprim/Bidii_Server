@@ -14,6 +14,8 @@ from app.models.admin_user import AdminUser
 from app.models.internal_notification import InternalNotification
 from app.services.auth import get_current_admin
 
+from app.services.auto_tasks import maybe_run_housekeeping  # noqa: E402
+
 router = APIRouter(prefix="/api/admin/internal-notifications", tags=["admin-internal-notifications"])
 
 
@@ -48,6 +50,7 @@ def _serialize(n: InternalNotification) -> InternalNotificationRead:
 def list_my_notifications(
     db: Session = Depends(get_db), current_admin: AdminUser = Depends(get_current_admin)
 ) -> InternalNotificationListResponse:
+    maybe_run_housekeeping(db)  # task reminders; at most every 10 minutes, never raises
     notifications = (
         db.query(InternalNotification)
         .filter(InternalNotification.recipient_admin_id == current_admin.id)

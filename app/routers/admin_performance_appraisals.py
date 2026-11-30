@@ -32,6 +32,7 @@ from app.schemas.performance import (
 )
 from app.services import performance_appraisal_pdf as pdf
 from app.services import performance_appraisal_views as views
+from app.services.auto_tasks import sync_appraisal
 from app.services import performance_appraisals as pa
 from app.services.auth import get_current_admin
 from app.services.performance_config import effective_config, log_audit
@@ -82,6 +83,7 @@ def create_appraisal(profile_id: str, payload: AppraisalCreate, db: Session = De
         ap = pa.create_appraisal(db, profile, payload.period, current_admin.username)
     except pa.AppraisalError as exc:
         raise _http(exc) from exc
+    sync_appraisal(db, ap, profile)  # puts the next step on the right person's Tasks list; never raises
     _audit(db, current_admin, "appraisal_created", ap)
     return _respond(db, ap, profile, scope, "Appraisal started.")
 
@@ -171,6 +173,7 @@ def submit_self_assessment(appraisal_id: str, db: Session = Depends(get_db), cur
         pa.submit_self(db, ap, profile, resolver, scope, current_admin.username)
     except pa.AppraisalError as exc:
         raise _http(exc) from exc
+    sync_appraisal(db, ap, profile, resolver)
     _audit(db, current_admin, "appraisal_submitted", ap, step="staff")
     return _respond(db, ap, profile, scope, "Self-assessment submitted to your manager.")
 
@@ -184,6 +187,7 @@ def sign_step(appraisal_id: str, payload: AppraisalSign, db: Session = Depends(g
         outcome = pa.sign(db, ap, profile, resolver, scope, current_admin.username, payload.comment, payload.decision, _config(db, profile))
     except pa.AppraisalError as exc:
         raise _http(exc) from exc
+    sync_appraisal(db, ap, profile, resolver)
     _audit(db, current_admin, "appraisal_returned" if payload.decision == "return" else "appraisal_signed", ap, step=step, to=outcome)
     message = "Returned." if payload.decision == "return" else "Appraisal finalised." if outcome == "finalised" else "Signed and passed on."
     return _respond(db, ap, profile, scope, message)
@@ -197,6 +201,7 @@ def raise_dispute(appraisal_id: str, payload: DisputeCreate, db: Session = Depen
         d = pa.raise_dispute(db, ap, profile, scope, current_admin.username, payload.item_key, payload.reason)
     except pa.AppraisalError as exc:
         raise _http(exc) from exc
+    sync_appraisal(db, ap, profile, resolver)
     _audit(db, current_admin, "appraisal_disputed", ap, dispute_id=d.id)
     return _respond(db, ap, profile, scope, "Your dispute was sent to HR.")
 
@@ -213,6 +218,7 @@ def resolve_dispute(appraisal_id: str, dispute_id: str, payload: DisputeResolve,
     except pa.AppraisalError as exc:
         db.rollback()
         raise _http(exc) from exc
+    sync_appraisal(db, ap, profile, resolver)
     _audit(db, current_admin, "appraisal_dispute_resolved", ap, dispute_id=dispute.id, rating_changed=dispute.new_manager_rating is not None)
     return _respond(db, ap, profile, scope, "Dispute resolved.")
 
@@ -225,6 +231,7 @@ def acknowledge(appraisal_id: str, db: Session = Depends(get_db), current_admin:
         pa.acknowledge(db, ap, profile, scope, current_admin.username)
     except pa.AppraisalError as exc:
         raise _http(exc) from exc
+    sync_appraisal(db, ap, profile, resolver)
     _audit(db, current_admin, "appraisal_acknowledged", ap)
     return _respond(db, ap, profile, scope, "Thank you - acknowledged.")
 
@@ -237,6 +244,7 @@ def reopen(appraisal_id: str, payload: AppraisalReopen, db: Session = Depends(ge
         pa.reopen(db, ap, profile, scope, current_admin.username, payload.reason)
     except pa.AppraisalError as exc:
         raise _http(exc) from exc
+    sync_appraisal(db, ap, profile, resolver)
     _audit(db, current_admin, "appraisal_reopened", ap)
     return _respond(db, ap, profile, scope, "Reopened for review.")
 

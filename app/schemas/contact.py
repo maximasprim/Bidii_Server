@@ -37,6 +37,11 @@ class ContactRead(BaseModel):
     subject: ContactSubject
     message: str
     created_at: datetime
+    handled_at: datetime | None = None
+
+
+class ContactHandledUpdate(BaseModel):
+    handled: bool
 
 
 class ContactCreateResponse(BaseModel):

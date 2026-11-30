@@ -19,6 +19,8 @@ from app.models.ats import ATSAuditLog, ATSBatchJob, ATSRecruiterNote, ATSScreen
 from app.models.internal_notification import InternalNotification
 from app.models.notification import NotificationLog
 from app.models.product_routing import SUGGESTED_ROLE_FOR_PRODUCT, ProductRoutingAgent, ProductRoutingAssignment
+from app.models.task import Task, TaskUpdate
+from app.models.training import TrainingAcknowledgment, TrainingMaterial
 from app.schemas.admin import (
     DashboardStats,
     LoanApplicationAssignRequest,
@@ -39,10 +41,12 @@ from app.schemas.admin_user import (
     AdminUserUpdateResponse,
 )
 from app.schemas.career_application import CareerApplicationRead
-from app.schemas.contact import ContactRead
+from app.schemas.contact import ContactHandledUpdate, ContactRead
 from app.schemas.loan_application import LoanApplicationRead
 from app.services.auth import get_current_admin, hash_password, require_roles
 from app.services.internal_notifications import notify_officer_of_manual_assignment
+from app.services.auto_tasks import drop_tasks_for, sync_career_application, sync_contact_message, sync_loan_application
+from app.services.loan_search import apply_loan_search
 from app.services.loan_application_presenter import to_loan_application_list_items, to_loan_application_read
 from app.services.notifications import maybe_auto_notify
 from app.services.role_permissions import require_menu_access
@@ -205,6 +209,35 @@ def list_contacts(
     )
 
 
+@router.patch(
+    "/contacts/{message_id}/handled",
+    response_model=ContactRead,
+    dependencies=[Depends(require_menu_access("/admin/contacts"))],
+)
+def set_contact_handled(
+    message_id: str,
+    payload: ContactHandledUpdate,
+    db: Session = Depends(get_db),
+    current_admin: AdminUser = Depends(get_current_admin),
+) -> ContactRead:
+    """Marks a contact message as dealt with (or puts it back). Closes / reopens its "Reply to ..." task."""
+    record = db.query(ContactMessage).filter(ContactMessage.id == message_id).first()
+    if record is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Message not found.")
+    if payload.handled:
+        if record.handled_at is None:
+            record.handled_at = datetime.now(timezone.utc)
+            record.handled_by_id = current_admin.id
+    else:
+        record.handled_at = None
+        record.handled_by_id = None
+    db.commit()
+    db.refresh(record)
+    sync_contact_message(db, record)
+    db.refresh(record)
+    return ContactRead.model_validate(record)
+
+
 @router.get(
     "/loan-applications",
     response_model=PaginatedLoanApplications,
@@ -216,6 +249,7 @@ def list_loan_applications(
     all_rows: bool = Query(False, alias="all"),
     status_filter: str | None = Query(None, alias="status"),
     product_slug: str | None = None,
+    q: str | None = Query(None, max_length=100, description="Free-text search: name, phone, email, ID number, location, county, product."),
     db: Session = Depends(get_db),
     current_admin: AdminUser = Depends(get_current_admin),
 ) -> PaginatedLoanApplications:
@@ -249,6 +283,7 @@ def list_loan_applications(
         query = query.filter(LoanApplication.status == status_filter)
     if product_slug:
         query = query.filter(LoanApplication.product_slug == product_slug)
+    query = apply_loan_search(query, q)
     total = query.count()
     ordered = query.order_by(LoanApplication.created_at.desc())
     if all_rows:
@@ -306,6 +341,7 @@ def update_loan_application_status(
     record.status = LoanApplicationStatus(payload.status)
     db.commit()
     db.refresh(record)
+    sync_loan_application(db, record)  # ticks the officer's task off / updates it; never raises
     return to_loan_application_read(db, record)
 
 
@@ -381,6 +417,7 @@ def assign_loan_application(
 
     db.commit()
     db.refresh(record)
+    sync_loan_application(db, record)  # moves the "Contact ..." task to the new officer; never raises
 
     # Fires on every manual (re)assignment made through this endpoint -
     # see notify_officer_of_manual_assignment's own docstring for why
@@ -505,6 +542,7 @@ def update_career_application_status(
     record.status = CareerApplicationStatus(payload.status)
     db.commit()
     db.refresh(record)
+    sync_career_application(db, record)  # never raises
 
     if record.status != previous_status:
         # Never allowed to fail this request - see maybe_auto_notify's docstring.
@@ -547,6 +585,7 @@ def delete_career_application(application_id: str, db: Session = Depends(get_db)
     db.delete(record)
     db.commit()
 
+    drop_tasks_for(db, "career_review", application_id)
     logger.info("Admin deleted career application %s and its dependent records", application_id)
 
 
@@ -769,6 +808,12 @@ def delete_admin_user_permanently(
         .update({LoanApplication.assigned_loan_officer_id: None}, synchronize_session=False)
     )
     db.query(ProductRoutingAgent).filter(ProductRoutingAgent.admin_id == user_id).delete(synchronize_session=False)
+    db.query(TrainingAcknowledgment).filter(TrainingAcknowledgment.admin_id == user_id).delete(synchronize_session=False)
+    db.query(TrainingMaterial).filter(TrainingMaterial.created_by_id == user_id).update({TrainingMaterial.created_by_id: None}, synchronize_session=False)
+    # Tasks stay (an admin still needs to see the work); they just lose the reference to this person.
+    db.query(Task).filter(Task.assigned_to_id == user_id).update({Task.assigned_to_id: None}, synchronize_session=False)
+    db.query(Task).filter(Task.created_by_id == user_id).update({Task.created_by_id: None}, synchronize_session=False)
+    db.query(TaskUpdate).filter(TaskUpdate.author_id == user_id).update({TaskUpdate.author_id: None}, synchronize_session=False)
     anonymized = 0
     anonymized += (
         db.query(ProductRoutingAssignment)

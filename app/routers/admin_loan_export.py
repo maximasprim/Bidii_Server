@@ -23,6 +23,7 @@ from app.models.admin_user import AdminUser
 from app.models.loan_application import LoanApplication
 from app.routers.admin import AGENT_ROLES
 from app.services.auth import get_current_admin
+from app.services.loan_search import apply_loan_search
 from app.services.loan_application_presenter import to_loan_application_read_list
 from app.services.loan_export import (
     GoogleSheetsNotConfigured,
@@ -46,6 +47,7 @@ def _scoped_loan_applications(
     current_admin: AdminUser,
     status_filter: str | None,
     product_slug: str | None,
+    q: str | None = None,
 ) -> list[LoanApplication]:
     """Same role-based visibility as list_loan_applications in admin.py -
     see that function's docstring for what each role can see. Kept as its
@@ -64,6 +66,7 @@ def _scoped_loan_applications(
         query = query.filter(LoanApplication.status == status_filter)
     if product_slug:
         query = query.filter(LoanApplication.product_slug == product_slug)
+    query = apply_loan_search(query, q)
     return query.order_by(LoanApplication.created_at.desc()).all()
 
 
@@ -78,6 +81,7 @@ def list_loan_export_columns() -> list[dict[str, str]]:
 def export_loan_applications_xlsx(
     status_filter: str | None = Query(None, alias="status"),
     product_slug: str | None = None,
+    q: str | None = Query(None, max_length=100),
     columns: list[str] | None = Query(
         None,
         description=(
@@ -94,7 +98,7 @@ def export_loan_applications_xlsx(
     Needs no external setup (unlike the Google Sheets export below) since
     openpyxl just builds the file in memory.
     """
-    records = _scoped_loan_applications(db, current_admin, status_filter, product_slug)
+    records = _scoped_loan_applications(db, current_admin, status_filter, product_slug, q)
     applications = to_loan_application_read_list(db, records)
     workbook_bytes = build_loan_applications_workbook(applications, columns)
 
@@ -122,6 +126,7 @@ def export_loan_applications_to_google_sheets(
     ),
     status_filter: str | None = Query(None, alias="status"),
     product_slug: str | None = None,
+    q: str | None = Query(None, max_length=100),
     db: Session = Depends(get_db),
     current_admin: AdminUser = Depends(get_current_admin),
 ) -> dict:
@@ -143,7 +148,7 @@ def export_loan_applications_to_google_sheets(
             ),
         )
 
-    records = _scoped_loan_applications(db, current_admin, status_filter, product_slug)
+    records = _scoped_loan_applications(db, current_admin, status_filter, product_slug, q)
     applications = to_loan_application_read_list(db, records)
     title = f"Bidii Credit - Loan Applications ({datetime.now(timezone.utc).strftime('%Y-%m-%d')})"
 

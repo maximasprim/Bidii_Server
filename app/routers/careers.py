@@ -13,6 +13,7 @@ from app.database import get_db
 from app.models.career_application import CareerApplication
 from app.models.job_opening import JobOpening
 from app.schemas.career_application import CareerApplicationCreateResponse, CareerApplicationRead
+from app.services.auto_tasks import sync_career_application
 from app.services.notifications import maybe_auto_notify 
 from app.services.storage import supabase, BUCKET
 
@@ -136,5 +137,6 @@ async def submit_career_application(
     logger.info("New career application from %s <%s> for role=%s", full_name, validated_email, resolved_role)
 
     maybe_auto_notify(db, record, record.status.value)
+    sync_career_application(db, record)  # a "Review application" task for HR; never raises
 
     return CareerApplicationCreateResponse(data=CareerApplicationRead.model_validate(record))

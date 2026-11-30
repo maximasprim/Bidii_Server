@@ -14,6 +14,8 @@ class LoanApplicationStatus(str, enum.Enum):
     contacted = "contacted"
     approved = "approved"
     declined = "declined"
+    in_progress = "in_progress"  # staff are actively working the application
+    withdrawn = "withdrawn"  # the applicant pulled the application out
 
 
 class LoanApplication(Base):

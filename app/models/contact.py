@@ -27,3 +27,6 @@ class ContactMessage(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )
+    # Set when staff mark the message as dealt with (null = still needs a reply).
+    handled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, default=None)
+    handled_by_id: Mapped[str | None] = mapped_column(String(36), nullable=True, default=None)
