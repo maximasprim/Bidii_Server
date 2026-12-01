@@ -35,12 +35,15 @@ from app.schemas.task import (
     TaskUpdateRead,
 )
 from app.services.auth import get_current_admin, require_roles
+from app.services.role_permissions import require_menu_access
 from app.services.internal_notifications import notify
 from app.services.pagination import page_meta
 
 logger = logging.getLogger("bidii.tasks")
 
-router = APIRouter(prefix="/api/admin/tasks", tags=["admin-tasks"], dependencies=[Depends(get_current_admin)])
+router = APIRouter(
+    prefix="/api/admin/tasks", tags=["admin-tasks"], dependencies=[Depends(get_current_admin), Depends(require_menu_access("/admin/tasks"))]
+)
 
 AGENT_ROLES = ("loan_officer", *SUGGESTED_ROLE_FOR_PRODUCT.values())
 # Loan applications still being worked (not yet approved / declined / withdrawn).

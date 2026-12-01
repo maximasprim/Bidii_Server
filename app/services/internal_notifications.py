@@ -82,6 +82,70 @@ def notify_branch_of_new_application(db: Session, *, branch_id: str, branch_name
     _email_recipients(recipients, branch_name=branch_name, application=application)
 
 
+def notify_branch_of_rerouted_application(
+    db: Session, *, branch_id: str, branch_name: str, from_branch_name: str | None, application, moved_by: AdminUser
+) -> None:
+    """
+    Tells the receiving branch that an EXISTING loan application was manually moved to it (e.g. the
+    automatic routing picked the wrong branch). Same recipients as notify_branch_of_new_application:
+    every active branch_office_admin managing the new branch, or every active admin if none are set up
+    for it. The person who made the move is left out - they already know. In-app first, then a
+    best-effort email; never raises, so a notification problem can't undo the transfer itself.
+    """
+    recipients: list[AdminUser] = []
+    try:
+        branch_admins = db.query(AdminUser).filter(AdminUser.role == "branch_office_admin", AdminUser.is_active.is_(True)).all()
+        recipients = [ba for ba in branch_admins if ba.managed_branch_ids and branch_id in ba.managed_branch_ids]
+        if not recipients:
+            recipients = db.query(AdminUser).filter(AdminUser.role == "admin", AdminUser.is_active.is_(True)).all()
+        recipients = [r for r in recipients if r.id != moved_by.id]
+        if not recipients:
+            return
+
+        origin = f" from {from_branch_name}" if from_branch_name else ""
+        message = f"Loan application from {application.full_name} was rerouted{origin} to {branch_name} by {moved_by.username}."
+        for admin in recipients:
+            notify(
+                db,
+                recipient_admin_id=admin.id,
+                message=message,
+                link_path="/admin/loan-applications",
+                related_loan_application_id=application.id,
+            )
+        db.commit()
+    except Exception:  # noqa: BLE001 - must never break the reroute that triggered this
+        db.rollback()
+        logger.exception("Failed to create reroute notifications for application %r", getattr(application, "id", None))
+        return
+
+    if not is_email_configured(kind="loans"):
+        return
+    settings = get_settings()
+    subject = f"Loan application rerouted to {branch_name}"
+    body = (
+        "Hi,\n\n"
+        f"{moved_by.username} has rerouted a loan application{(' from ' + from_branch_name) if from_branch_name else ''} to {branch_name} branch.\n\n"
+        f"Applicant: {application.full_name}\n"
+        f"Phone: {application.phone}\n"
+        f"Product: {application.product_name} ({application.tier_label})\n"
+        f"Amount requested: KES {application.amount:,.0f}\n"
+        f"Location: {application.location or 'Not provided'}\n\n"
+        "Log in to the admin dashboard to review and assign it to a loan officer:\n"
+        f"{settings.site_url}/admin/loan-applications\n\n"
+        "Best regards,\n"
+        f"{settings.company_name} System."
+    )
+    for admin in recipients:
+        if not admin.email:
+            continue
+        try:
+            send_email(to_email=admin.email, subject=subject, body_text=body, kind="loans")
+        except EmailError as exc:
+            logger.warning("Failed to email reroute notice to %r: %s", admin.email, exc)
+        except Exception:  # noqa: BLE001 - one recipient's failure must never stop the rest
+            logger.exception("Unexpected error emailing reroute notice to %r", admin.email)
+
+
 def notify_officer_of_manual_assignment(db: Session, *, officer: AdminUser, application, assigned_by: AdminUser) -> None:
     """
     In-app notification + email to whichever agent gets (re)assigned a

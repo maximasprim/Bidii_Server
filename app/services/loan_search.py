@@ -65,3 +65,16 @@ def apply_loan_search(query, q: str | None):
             options.append(LoanApplication.phone.ilike(like, escape="\\"))
         query = query.filter(or_(*options))
     return query
+
+
+def apply_branch_filter(query, branch_id: str | None):
+    """Narrows a LoanApplication query to one branch. The special value "none" means applications
+    with no branch assigned. Only ever narrows - role scoping is applied separately by the caller,
+    so passing a branch a user isn't allowed to see just returns nothing."""
+    from app.models.loan_application import LoanApplication
+
+    if not branch_id:
+        return query
+    if branch_id == "none":
+        return query.filter(LoanApplication.assigned_branch_id.is_(None))
+    return query.filter(LoanApplication.assigned_branch_id == branch_id)

@@ -54,6 +54,8 @@ if settings.performance_module_enabled:
     # table exists.
     importlib.import_module("app.models.performance")
 
+importlib.import_module("app.models.app_migration")  # registers the one-time-steps table so create_all builds it
+
 Base.metadata.create_all(bind=engine)
 
 
@@ -341,6 +343,25 @@ _migrate_ats_audit_action_enum()
 
 
 _migrate_schema()
+
+
+def _add_new_menus_to_saved_roles() -> None:
+    """Tasks and Training & Orientation are new, configurable menus: roles with a saved custom setup keep access (once)."""
+    from app.services.role_permissions import TASKS_PATH, TRAINING_PATH, append_menus_once
+
+    db = SessionLocal()
+    try:
+        n = append_menus_once(db, "menus:tasks-training", [TASKS_PATH, TRAINING_PATH])
+        if n:
+            logger.info("Added the Tasks and Training menus to %d saved role setting(s).", n)
+    except Exception:
+        db.rollback()
+        logger.exception("Couldn't add the new menus to saved role settings (roles can still be edited by hand).")
+    finally:
+        db.close()
+
+
+_add_new_menus_to_saved_roles()
 
 
 def _backfill_auto_tasks() -> None:

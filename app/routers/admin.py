@@ -1,11 +1,12 @@
 import logging
 import math
+from typing import Literal
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import FileResponse
-from sqlalchemy import func, or_
+from sqlalchemy import case, func, or_
 from sqlalchemy.orm import Session
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from app.config import get_settings
@@ -15,6 +16,7 @@ from app.models.branch import Branch
 from app.models.career_application import CareerApplication, CareerApplicationStatus
 from app.models.contact import ContactMessage
 from app.models.loan_application import LoanApplication, LoanApplicationStatus
+from app.models.loan_application_note import LoanApplicationNote
 from app.models.ats import ATSAuditLog, ATSBatchJob, ATSRecruiterNote, ATSScreeningResult
 from app.models.internal_notification import InternalNotification
 from app.models.notification import NotificationLog
@@ -43,10 +45,11 @@ from app.schemas.admin_user import (
 from app.schemas.career_application import CareerApplicationRead
 from app.schemas.contact import ContactHandledUpdate, ContactRead
 from app.schemas.loan_application import LoanApplicationRead
+from app.schemas.loan_application_note import LoanApplicationNoteCreate, LoanApplicationNoteRead
 from app.services.auth import get_current_admin, hash_password, require_roles
-from app.services.internal_notifications import notify_officer_of_manual_assignment
+from app.services.internal_notifications import notify_branch_of_rerouted_application, notify_officer_of_manual_assignment
 from app.services.auto_tasks import drop_tasks_for, sync_career_application, sync_contact_message, sync_loan_application
-from app.services.loan_search import apply_loan_search
+from app.services.loan_search import apply_branch_filter, apply_loan_search
 from app.services.loan_application_presenter import to_loan_application_list_items, to_loan_application_read
 from app.services.notifications import maybe_auto_notify
 from app.services.role_permissions import require_menu_access
@@ -249,6 +252,12 @@ def list_loan_applications(
     all_rows: bool = Query(False, alias="all"),
     status_filter: str | None = Query(None, alias="status"),
     product_slug: str | None = None,
+    branch_id: str | None = Query(None, description='Only this branch\'s applications; "none" = no branch assigned.'),
+    sort: Literal["newest", "oldest", "branch", "amount_high", "amount_low", "name", "product", "status"] = Query(
+        "newest",
+        description="newest/oldest by date; branch = grouped by branch A-Z; amount_high/amount_low; name = applicant A-Z; "
+        "product = product A-Z; status = workflow order (pending first). Ties always fall back to newest first.",
+    ),
     q: str | None = Query(None, max_length=100, description="Free-text search: name, phone, email, ID number, location, county, product."),
     db: Session = Depends(get_db),
     current_admin: AdminUser = Depends(get_current_admin),
@@ -284,8 +293,30 @@ def list_loan_applications(
     if product_slug:
         query = query.filter(LoanApplication.product_slug == product_slug)
     query = apply_loan_search(query, q)
+    query = apply_branch_filter(query, branch_id)
     total = query.count()
-    ordered = query.order_by(LoanApplication.created_at.desc())
+    newest_first = (LoanApplication.created_at.desc(), LoanApplication.id)  # tie-breaker keeps paging stable
+    if sort == "branch":
+        ordered = query.outerjoin(Branch, Branch.id == LoanApplication.assigned_branch_id).order_by(
+            Branch.name.is_(None), Branch.name.asc(), *newest_first  # unassigned last
+        )
+    elif sort == "oldest":
+        ordered = query.order_by(LoanApplication.created_at.asc(), LoanApplication.id)
+    elif sort == "amount_high":
+        ordered = query.order_by(LoanApplication.amount.desc(), *newest_first)
+    elif sort == "amount_low":
+        ordered = query.order_by(LoanApplication.amount.asc(), *newest_first)
+    elif sort == "name":
+        ordered = query.order_by(func.lower(LoanApplication.full_name).asc(), *newest_first)
+    elif sort == "product":
+        ordered = query.order_by(LoanApplication.product_name.asc(), *newest_first)
+    elif sort == "status":
+        # Explicit workflow order - alphabetical (or the DB's enum order) would differ between SQLite and Postgres.
+        workflow = ["pending", "assigned", "in_progress", "contacted", "approved", "declined", "withdrawn"]
+        rank = case({name: i for i, name in enumerate(workflow)}, value=LoanApplication.status, else_=len(workflow))
+        ordered = query.order_by(rank, *newest_first)
+    else:
+        ordered = query.order_by(*newest_first)
     if all_rows:
         # ?all=true returns every matching application in one response (the
         # admin Loan Applications page uses this). Same role scoping and
@@ -345,6 +376,91 @@ def update_loan_application_status(
     return to_loan_application_read(db, record)
 
 
+def _get_application_for_notes(db: Session, application_id: str, current_admin: AdminUser) -> LoanApplication:
+    """Loads the application and applies the same access rule as status changes: you can read/write
+    notes on exactly the applications you're allowed to work on."""
+    record = db.query(LoanApplication).filter(LoanApplication.id == application_id).first()
+    if record is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Loan application not found.")
+    _assert_can_touch_application(record, current_admin)
+    return record
+
+
+@router.get(
+    "/loan-applications/{application_id}/notes",
+    response_model=list[LoanApplicationNoteRead],
+    dependencies=[Depends(require_menu_access("/admin/loan-applications"))],
+)
+def list_loan_application_notes(
+    application_id: str,
+    db: Session = Depends(get_db),
+    current_admin: AdminUser = Depends(get_current_admin),
+) -> list[LoanApplicationNoteRead]:
+    """Internal staff notes on one application, newest first."""
+    _get_application_for_notes(db, application_id, current_admin)
+    notes = (
+        db.query(LoanApplicationNote)
+        .filter(LoanApplicationNote.loan_application_id == application_id)
+        .order_by(LoanApplicationNote.created_at.desc())
+        .all()
+    )
+    return [LoanApplicationNoteRead.model_validate(n) for n in notes]
+
+
+@router.post(
+    "/loan-applications/{application_id}/notes",
+    response_model=LoanApplicationNoteRead,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_menu_access("/admin/loan-applications"))],
+)
+def add_loan_application_note(
+    application_id: str,
+    payload: LoanApplicationNoteCreate,
+    db: Session = Depends(get_db),
+    current_admin: AdminUser = Depends(get_current_admin),
+) -> LoanApplicationNoteRead:
+    """Adds a note, stamped with who wrote it and when. Notes can't be edited - add a new one to correct or follow up."""
+    _get_application_for_notes(db, application_id, current_admin)
+    note = LoanApplicationNote(
+        loan_application_id=application_id,
+        body=payload.body,
+        author_id=current_admin.id,
+        author_name=current_admin.username,
+        author_role=current_admin.role,
+    )
+    db.add(note)
+    db.commit()
+    db.refresh(note)
+    return LoanApplicationNoteRead.model_validate(note)
+
+
+@router.delete(
+    "/loan-applications/{application_id}/notes/{note_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_menu_access("/admin/loan-applications"))],
+)
+def delete_loan_application_note(
+    application_id: str,
+    note_id: str,
+    db: Session = Depends(get_db),
+    current_admin: AdminUser = Depends(get_current_admin),
+) -> Response:
+    """Only the note's author, or an admin, can remove it (e.g. something typed on the wrong application)."""
+    _get_application_for_notes(db, application_id, current_admin)
+    note = (
+        db.query(LoanApplicationNote)
+        .filter(LoanApplicationNote.id == note_id, LoanApplicationNote.loan_application_id == application_id)
+        .first()
+    )
+    if note is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Note not found.")
+    if current_admin.role != "admin" and note.author_id != current_admin.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only delete your own notes.")
+    db.delete(note)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @router.patch(
     "/loan-applications/{application_id}/assign",
     response_model=LoanApplicationRead,
@@ -360,6 +476,8 @@ def assign_loan_application(
     Reassigns a loan application's branch and/or hands it to a specific
     loan officer. Only admin and branch_office_admin can call this -
     loan_officer accounts receive assignments, they don't make them.
+    A branch_office_admin can move an application out of a branch they manage into ANY branch;
+    the receiving branch is notified.
     """
     if current_admin.role not in ("admin", "branch_office_admin"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not permitted.")
@@ -369,12 +487,20 @@ def assign_loan_application(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Loan application not found.")
     _assert_can_touch_application(record, current_admin)
 
+    rerouted_to: Branch | None = None
+    rerouted_from_name: str | None = None
     if payload.assigned_branch_id is not None:
         branch = db.query(Branch).filter(Branch.id == payload.assigned_branch_id).first()
         if branch is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="branch_id doesn't match a real branch.")
-        if current_admin.role == "branch_office_admin" and branch.id not in (current_admin.managed_branch_ids or []):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You don't manage that branch.")
+        # A branch office admin may send an application they manage OUT to any branch (the automatic
+        # routing can pick the wrong one). They still can't pull in applications from branches they
+        # don't manage - _assert_can_touch_application above requires the application to be in one of theirs.
+        if branch.id != record.assigned_branch_id:
+            rerouted_to = branch
+            if record.assigned_branch_id:
+                old_branch = db.query(Branch).filter(Branch.id == record.assigned_branch_id).first()
+                rerouted_from_name = old_branch.name if old_branch else None
         record.assigned_branch_id = branch.id
         record.branch_assignment_method = "manual"
         # Reassigning branch clears any existing officer assignment - an
@@ -428,6 +554,17 @@ def assign_loan_application(
     # successful assignment into a failed request.
     if officer is not None:
         notify_officer_of_manual_assignment(db, officer=officer, application=record, assigned_by=current_admin)
+
+    # Tell the receiving branch an application was moved to it. Only when the branch really changed.
+    if rerouted_to is not None:
+        notify_branch_of_rerouted_application(
+            db,
+            branch_id=rerouted_to.id,
+            branch_name=rerouted_to.name,
+            from_branch_name=rerouted_from_name,
+            application=record,
+            moved_by=current_admin,
+        )
 
     return to_loan_application_read(db, record)
 
@@ -649,7 +786,7 @@ def download_career_application_cv(
 
 
 # ---------------------------------------------------------------------------
-# Admin user management — lets a logged-in admin create additional admin
+# Admin user management - lets a logged-in admin create additional admin
 # accounts from the dashboard, instead of every admin sharing one set of
 # env-var credentials.
 # ---------------------------------------------------------------------------
@@ -869,7 +1006,7 @@ def _guard_deactivation(user: AdminUser, current_admin: AdminUser, db: Session, 
     is_active=False), and DELETE /users/{id}/permanent so all three paths
     enforce the same lockout prevention: you can't act on your own
     account this way, and the last remaining active admin can't be
-    removed by anyone. Compares by ID, not username — usernames can
+    removed by anyone. Compares by ID, not username - usernames can
     change, IDs don't. `action` only changes the wording of the error
     message (e.g. "deactivate" vs "permanently delete") - the rule
     itself is the same either way.
@@ -910,7 +1047,7 @@ def update_admin_user(
                 detail=f'An admin with username "{payload.username}" already exists.',
             )
         user.username = payload.username
-        # No session-invalidation workaround needed here — the JWT subject
+        # No session-invalidation workaround needed here - the JWT subject
         # is current_admin.id, which doesn't change when a username does.
 
     if payload.password is not None:

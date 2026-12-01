@@ -122,7 +122,7 @@ def _restrict_for_product(branches: list[Branch], product_slug: str | None) -> l
     ]
     if not restricted:
         logger.warning(
-            "Product %r has a branch restriction configured (%s) but no active branch name/address matched it — "
+            "Product %r has a branch restriction configured (%s) but no active branch name/address matched it - "
             "falling back to normal unrestricted routing. Check PRODUCT_BRANCH_RESTRICTIONS in "
             "branch_assignment.py against your actual branch names.",
             product_slug,
@@ -181,7 +181,7 @@ def _restrict_for_county(branches: list[Branch], county: str | None) -> list[Bra
     restricted = [b for b in branches if b.county and b.county.strip().lower() == normalized]
     if not restricted:
         logger.warning(
-            "County %r has no active branch assigned to it yet — falling back to routing without county "
+            "County %r has no active branch assigned to it yet - falling back to routing without county "
             "narrowing for this application's fallback tier. Assign counties to branches on the Branches "
             "admin page to fix this.",
             county,
@@ -202,7 +202,7 @@ def _log_if_county_mismatch(branch: Branch, county: str | None, location_text: s
     if county and branch.county and branch.county.strip().lower() != county.strip().lower():
         logger.info(
             "Loan application location %r (selected county %r) was geographically closest to %r, "
-            "which is tagged county %r — routed there anyway per location-over-county priority; "
+            "which is tagged county %r - routed there anyway per location-over-county priority; "
             "worth a quick admin spot-check.",
             location_text,
             county,
@@ -350,7 +350,7 @@ def assign_branch(db: Session, location_text: str, product_slug: str | None = No
 #     ]
 #     if not restricted:
 #         logger.warning(
-#             "Product %r has a branch restriction configured (%s) but no active branch name/address matched it — "
+#             "Product %r has a branch restriction configured (%s) but no active branch name/address matched it - "
 #             "falling back to normal unrestricted routing. Check PRODUCT_BRANCH_RESTRICTIONS in "
 #             "branch_assignment.py against your actual branch names.",
 #             product_slug,
@@ -396,7 +396,7 @@ def assign_branch(db: Session, location_text: str, product_slug: str | None = No
 #     restricted = [b for b in branches if b.county and b.county.strip().lower() == normalized]
 #     if not restricted:
 #         logger.warning(
-#             "County %r has no active branch assigned to it yet — falling back to routing without county "
+#             "County %r has no active branch assigned to it yet - falling back to routing without county "
 #             "narrowing for this application. Assign counties to branches on the Branches admin page to fix this.",
 #             county,
 #         )

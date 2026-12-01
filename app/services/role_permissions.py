@@ -39,6 +39,8 @@ MENU_REGISTRY: list[tuple[str, str]] = [
     ("/admin/users", "Admin Users"),
     ("/admin/role-permissions", "Roles & Permissions"),
     ("/admin/loan-routing", "Loan Routing"),
+    ("/admin/tasks", "Tasks"),
+    ("/admin/training", "Training & Orientation"),
 ]
 MENU_PATHS: set[str] = {path for path, _label in MENU_REGISTRY}
 
@@ -102,6 +104,40 @@ if get_settings().performance_module_enabled:
     for _role in PERFORMANCE_SETTINGS_ROLES:
         DEFAULT_MENU_ACCESS[_role] = [*DEFAULT_MENU_ACCESS[_role], PERFORMANCE_SETTINGS_PATH]
     
+
+# --- Tasks and Training & Orientation ---------------------------------------------------------------------------------
+# On for every role by default (so nothing changes until an admin unticks a box on the Roles & Permissions page).
+# Turning "Tasks" off only hides the page and blocks its API: tasks are still CREATED for that person automatically
+# (see app/services/auto_tasks.py), they just can't open the list until the menu is switched back on.
+TASKS_PATH = "/admin/tasks"
+TRAINING_PATH = "/admin/training"
+for _role in list(DEFAULT_MENU_ACCESS):
+    DEFAULT_MENU_ACCESS[_role] = [*DEFAULT_MENU_ACCESS[_role], *[p for p in (TASKS_PATH, TRAINING_PATH) if p not in DEFAULT_MENU_ACCESS[_role]]]
+
+
+def append_menus_once(db: Session, key: str, paths: list[str]) -> int:
+    """
+    Roles an admin has customised have a saved override that REPLACES the defaults, so a new menu added to the defaults
+    never reaches them. This appends `paths` to every saved override, once (recorded under `key`), so nobody loses the
+    page, and an admin who later unticks it is not overruled by the next restart. Returns the rows changed.
+    """
+    from app.models.app_migration import AppMigration
+    from app.models.role_permission import RolePermission
+
+    if db.get(AppMigration, key) is not None:
+        return 0
+    changed = 0
+    for row in db.query(RolePermission).all():
+        menus = list(row.allowed_menus or [])
+        missing = [p for p in paths if p not in menus]
+        if missing:
+            row.allowed_menus = [*menus, *missing]
+            row.updated_by = "system:new-menus"
+            changed += 1
+    db.add(AppMigration(key=key))
+    db.commit()
+    return changed
+
 
 @dataclass
 class RoleMenus:

@@ -21,11 +21,13 @@ from app.schemas.training import AckPerson, TrainingList, TrainingPatch, Trainin
 from app.services import training_storage as storage
 from app.services.auth import get_current_admin
 from app.services.internal_notifications import notify
-from app.services.role_permissions import ALL_ROLES
+from app.services.role_permissions import ALL_ROLES, require_menu_access
 
 logger = logging.getLogger("bidii.training")
 
-router = APIRouter(prefix="/api/admin/training", tags=["admin-training"], dependencies=[Depends(get_current_admin)])
+router = APIRouter(
+    prefix="/api/admin/training", tags=["admin-training"], dependencies=[Depends(get_current_admin), Depends(require_menu_access("/admin/training"))]
+)
 
 MANAGER_ROLES = ("admin", "hr")
 KNOWN_ROLES = set(ALL_ROLES) | {"staff"}

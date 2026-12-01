@@ -4,6 +4,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 from app.models.loan_application import LoanApplicationStatus
+from app.schemas.loan_application_note import LoanApplicationNoteSummary
 
 
 class LoanApplicationCreate(BaseModel):
@@ -93,6 +94,9 @@ class LoanApplicationListItem(BaseModel):
     assigned_loan_officer_name: str | None = None
     status: LoanApplicationStatus
     created_at: datetime
+    # Internal staff notes: how many exist, and a preview of the newest one.
+    notes_count: int = 0
+    latest_note: LoanApplicationNoteSummary | None = None
 
 
 class LoanApplicationCreateResponse(BaseModel):

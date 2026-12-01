@@ -9,12 +9,15 @@ that logic (and its N+1-avoidance) being duplicated/drifting between
 app/routers/loan_applications.py and app/routers/admin.py.
 """
 
+from sqlalchemy import and_, func
 from sqlalchemy.orm import Session
 
 from app.models.admin_user import AdminUser
 from app.models.branch import Branch
 from app.models.loan_application import LoanApplication
+from app.models.loan_application_note import LoanApplicationNote
 from app.schemas.loan_application import LoanApplicationListItem, LoanApplicationRead
+from app.schemas.loan_application_note import LoanApplicationNoteSummary
 
 
 def to_loan_application_read(db: Session, record: LoanApplication) -> LoanApplicationRead:
@@ -34,6 +37,44 @@ def to_loan_application_read(db: Session, record: LoanApplication) -> LoanApplic
     return LoanApplicationRead(**data)
 
 
+def _note_summaries(db: Session, application_ids: list[str]) -> tuple[dict[str, int], dict[str, LoanApplicationNoteSummary]]:
+    """Note count and newest-note preview per application, in two queries for the whole page (no N+1)."""
+    if not application_ids:
+        return {}, {}
+    counts = dict(
+        db.query(LoanApplicationNote.loan_application_id, func.count(LoanApplicationNote.id))
+        .filter(LoanApplicationNote.loan_application_id.in_(application_ids))
+        .group_by(LoanApplicationNote.loan_application_id)
+        .all()
+    )
+    newest = (
+        db.query(
+            LoanApplicationNote.loan_application_id.label("app_id"),
+            func.max(LoanApplicationNote.created_at).label("newest_at"),
+        )
+        .filter(LoanApplicationNote.loan_application_id.in_(application_ids))
+        .group_by(LoanApplicationNote.loan_application_id)
+        .subquery()
+    )
+    rows = (
+        db.query(LoanApplicationNote)
+        .join(
+            newest,
+            and_(
+                LoanApplicationNote.loan_application_id == newest.c.app_id,
+                LoanApplicationNote.created_at == newest.c.newest_at,
+            ),
+        )
+        .all()
+    )
+    latest: dict[str, LoanApplicationNoteSummary] = {}
+    for n in rows:
+        latest[n.loan_application_id] = LoanApplicationNoteSummary(
+            body=n.body[:160], author_name=n.author_name, created_at=n.created_at
+        )
+    return counts, latest
+
+
 def to_loan_application_list_items(db: Session, records: list[LoanApplication]) -> list[LoanApplicationListItem]:
     """Slim version of to_loan_application_read_list for the admin table: same batched
     branch/officer name lookups, but builds each row once (no validate -> dump -> rebuild)."""
@@ -45,6 +86,7 @@ def to_loan_application_list_items(db: Session, records: list[LoanApplication]) 
         if officer_ids
         else {}
     )
+    note_counts, latest_notes = _note_summaries(db, [r.id for r in records])
     return [
         LoanApplicationListItem.model_construct(
             id=r.id,
@@ -65,6 +107,8 @@ def to_loan_application_list_items(db: Session, records: list[LoanApplication]) 
             assigned_loan_officer_name=officers.get(r.assigned_loan_officer_id),
             status=r.status,
             created_at=r.created_at,
+            notes_count=note_counts.get(r.id, 0),
+            latest_note=latest_notes.get(r.id),
         )
         for r in records
     ]
