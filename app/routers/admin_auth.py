@@ -1,13 +1,26 @@
+import hashlib
 import logging
+import secrets
+from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.database import get_db
 from app.models.admin_user import AdminUser
-from app.schemas.auth import AdminLoginRequest, AdminLoginResponse
-from app.services.auth import create_access_token, verify_password
+from app.models.password_reset_token import PasswordResetToken
+from app.schemas.auth import (
+    AdminLoginRequest,
+    AdminLoginResponse,
+    ForgotPasswordRequest,
+    MessageResponse,
+    ResetPasswordRequest,
+)
+from app.services.auth import create_access_token, hash_password, verify_password
+from app.services.email_sender import EmailError, is_email_configured, send_email
+from app.services.performance_ratelimit import SlidingWindowLimiter
 
 logger = logging.getLogger("bidii.admin_auth")
 settings = get_settings()
@@ -38,3 +51,140 @@ def admin_login(payload: AdminLoginRequest, db: Session = Depends(get_db)) -> Ad
 
     token = create_access_token(subject=user.id, role=user.role)
     return AdminLoginResponse(access_token=token, expires_in_minutes=settings.jwt_expiry_minutes, role=user.role)
+
+
+# ---------------------------------------------------------------------------
+# Forgot / reset password
+# ---------------------------------------------------------------------------
+
+RESET_TOKEN_TTL_MINUTES = 60
+# Per account: stops someone mailing-bombing a colleague. Per IP: a generous ceiling against scripted
+# abuse (generous because several staff can share one office/proxy address).
+FORGOT_PER_ACCOUNT_LIMIT = (5, 3600)
+FORGOT_PER_IP_LIMIT = (30, 3600)
+RESET_PER_IP_LIMIT = (30, 3600)
+
+_forgot_limiter = SlidingWindowLimiter()
+GENERIC_FORGOT_MESSAGE = (
+    "If an account matches that username or email and has an email address on file, "
+    "we've sent a link to reset the password. It expires in 60 minutes."
+)
+
+
+def _hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def _send_reset_email(to_email: str, username: str, token: str) -> None:
+    """Runs after the response is sent (so response time doesn't reveal whether an account exists).
+    Never raises - a mail problem is logged, not shown to the (possibly unauthenticated) caller."""
+    try:
+        if not is_email_configured(kind="loans"):
+            logger.warning("Password reset requested for %r but no SMTP server is configured; nothing was sent.", username)
+            return
+        link = f"{settings.site_url.rstrip('/')}/admin/reset-password?token={token}"
+        body = (
+            f"Hi {username},\n\n"
+            "We received a request to reset the password for your admin account.\n\n"
+            f"Set a new password here (the link works once and expires in {RESET_TOKEN_TTL_MINUTES} minutes):\n"
+            f"{link}\n\n"
+            "If you didn't ask for this, you can ignore this email - your password stays the same.\n\n"
+            "Best regards,\n"
+            f"{settings.company_name} System."
+        )
+        send_email(to_email=to_email, subject="Reset your admin password", body_text=body, kind="loans")
+    except EmailError as exc:
+        logger.warning("Failed to email password reset link to %r: %s", to_email, exc)
+    except Exception:  # noqa: BLE001 - background task must never raise
+        logger.exception("Unexpected error emailing password reset link to %r", to_email)
+
+
+@router.post("/forgot-password", response_model=MessageResponse)
+def forgot_password(
+    payload: ForgotPasswordRequest,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+) -> MessageResponse:
+    """
+    Emails a one-time reset link. The reply is identical whether or not the account exists (or has an
+    email address), so this can't be used to discover who has an account.
+    """
+    if _forgot_limiter.check(f"ip:{_client_ip(request)}", *FORGOT_PER_IP_LIMIT) is not None:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many attempts. Please try again later.")
+
+    identifier = payload.identifier.strip()
+    if not identifier:
+        return MessageResponse(message=GENERIC_FORGOT_MESSAGE)
+    lowered = identifier.lower()
+
+    user = (
+        db.query(AdminUser)
+        .filter(AdminUser.is_active.is_(True))
+        .filter((AdminUser.username == identifier) | (func.lower(AdminUser.email) == lowered))
+        .first()
+    )
+    if user is None or not user.email:
+        logger.info("Password reset requested for unknown/no-email identifier %r", identifier)
+        return MessageResponse(message=GENERIC_FORGOT_MESSAGE)
+
+    # Quietly stop after a few requests for the same account (same reply, no email).
+    if _forgot_limiter.check(f"acct:{user.id}", *FORGOT_PER_ACCOUNT_LIMIT) is not None:
+        return MessageResponse(message=GENERIC_FORGOT_MESSAGE)
+
+    # A new request replaces any link still waiting to be used.
+    now = datetime.now(timezone.utc)
+    db.query(PasswordResetToken).filter(
+        PasswordResetToken.admin_user_id == user.id, PasswordResetToken.used_at.is_(None)
+    ).update({"used_at": now})
+
+    token = secrets.token_urlsafe(32)
+    db.add(
+        PasswordResetToken(
+            admin_user_id=user.id,
+            token_hash=_hash_token(token),
+            expires_at=now + timedelta(minutes=RESET_TOKEN_TTL_MINUTES),
+        )
+    )
+    db.commit()
+
+    background_tasks.add_task(_send_reset_email, user.email, user.username, token)
+    return MessageResponse(message=GENERIC_FORGOT_MESSAGE)
+
+
+@router.post("/reset-password", response_model=MessageResponse)
+def reset_password(payload: ResetPasswordRequest, request: Request, db: Session = Depends(get_db)) -> MessageResponse:
+    """Sets a new password from an emailed link. A link works once, and only until it expires."""
+    if _forgot_limiter.check(f"reset-ip:{_client_ip(request)}", *RESET_PER_IP_LIMIT) is not None:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many attempts. Please try again later.")
+
+    invalid = HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail="This reset link is invalid or has expired. Please request a new one.",
+    )
+    now = datetime.now(timezone.utc)
+    record = db.query(PasswordResetToken).filter(PasswordResetToken.token_hash == _hash_token(payload.token)).first()
+    if record is None or record.used_at is not None:
+        raise invalid
+    expires_at = record.expires_at if record.expires_at.tzinfo else record.expires_at.replace(tzinfo=timezone.utc)
+    if expires_at <= now:
+        raise invalid
+    user = db.query(AdminUser).filter(AdminUser.id == record.admin_user_id).first()
+    if user is None or not user.is_active:
+        raise invalid
+
+    user.password_hash = hash_password(payload.new_password)
+    # Burn this link and any other still-unused ones for the account.
+    db.query(PasswordResetToken).filter(
+        PasswordResetToken.admin_user_id == user.id, PasswordResetToken.used_at.is_(None)
+    ).update({"used_at": now})
+    db.commit()
+    logger.info("Password reset completed for admin user %r", user.username)
+    return MessageResponse(message="Your password has been reset. You can now sign in.")
