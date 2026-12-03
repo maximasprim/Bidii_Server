@@ -11,19 +11,24 @@ from app.schemas.branch import (
     BranchUpdate,
     BranchUpdateResponse,
 )
+from app.services.role_permissions import require_any_menu, require_menu_access
 from app.services.auth import get_current_admin
 
 router = APIRouter(prefix="/api/admin/branches", tags=["admin-branches"], dependencies=[Depends(get_current_admin)])
 
 
-@router.get("", response_model=BranchListResponse)
+@router.get(
+    "",
+    dependencies=[Depends(require_any_menu("/admin/branches", "/admin/loan-applications", "/admin/loan-routing", "/admin/users", "/admin/performance", "/admin/performance-settings"))], response_model=BranchListResponse)
 def list_all_branches(db: Session = Depends(get_db)) -> BranchListResponse:
     """Includes inactive branches, for the admin Branches configuration page."""
     branches = db.query(Branch).order_by(Branch.display_order).all()
     return BranchListResponse(items=[BranchRead.model_validate(b) for b in branches])
 
 
-@router.post("", response_model=BranchCreateResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "",
+    dependencies=[Depends(require_menu_access("/admin/branches"))], response_model=BranchCreateResponse, status_code=status.HTTP_201_CREATED)
 def create_branch(payload: BranchCreate, db: Session = Depends(get_db)) -> BranchCreateResponse:
     branch = Branch(**payload.model_dump())
     db.add(branch)
@@ -32,7 +37,9 @@ def create_branch(payload: BranchCreate, db: Session = Depends(get_db)) -> Branc
     return BranchCreateResponse(data=BranchRead.model_validate(branch))
 
 
-@router.patch("/{branch_id}", response_model=BranchUpdateResponse)
+@router.patch(
+    "/{branch_id}",
+    dependencies=[Depends(require_menu_access("/admin/branches"))], response_model=BranchUpdateResponse)
 def update_branch(branch_id: str, payload: BranchUpdate, db: Session = Depends(get_db)) -> BranchUpdateResponse:
     branch = db.query(Branch).filter(Branch.id == branch_id).first()
     if branch is None:
@@ -47,7 +54,9 @@ def update_branch(branch_id: str, payload: BranchUpdate, db: Session = Depends(g
     return BranchUpdateResponse(data=BranchRead.model_validate(branch))
 
 
-@router.delete("/{branch_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{branch_id}",
+    dependencies=[Depends(require_menu_access("/admin/branches"))], status_code=status.HTTP_204_NO_CONTENT)
 def delete_branch(branch_id: str, db: Session = Depends(get_db)) -> None:
     """
     Hard delete - branches aren't referenced by any other record (unlike

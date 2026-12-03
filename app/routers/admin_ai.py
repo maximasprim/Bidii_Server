@@ -43,6 +43,7 @@ from app.services.ai_criteria_suggestion import suggest_criteria_with_ai
 from app.services.ai_job_generation import generate_job_draft_with_ai
 from app.services.ai_providers.base import AIProviderError, AIProviderNotConfiguredError
 from app.services.ai_providers.factory import default_model_for, provider_status
+from app.services.role_permissions import require_any_menu, require_menu_access
 from app.services.auth import get_current_admin
 from app.services.interview_prep_generation import (
     ROLE_SPECIFIC_SECTION_TITLE,
@@ -56,7 +57,9 @@ logger = logging.getLogger("bidii.admin_ai")
 router = APIRouter(prefix="/api/admin/ai", tags=["admin-ai"], dependencies=[Depends(get_current_admin)])
 
 
-@router.get("/providers", response_model=ATSAIProvidersResponse)
+@router.get(
+    "/providers",
+    dependencies=[Depends(require_any_menu("/admin/ats", "/admin/jobs", "/admin/career-applications"))], response_model=ATSAIProvidersResponse)
 def get_ai_provider_status() -> ATSAIProvidersResponse:
     """
     Whether OpenAI/Gemini have server-side API keys configured, and each
@@ -70,7 +73,9 @@ def get_ai_provider_status() -> ATSAIProvidersResponse:
     )
 
 
-@router.post("/jobs/generate", response_model=AIJobGenerateResponse)
+@router.post(
+    "/jobs/generate",
+    dependencies=[Depends(require_menu_access("/admin/jobs"))], response_model=AIJobGenerateResponse)
 def generate_job_draft(
     payload: AIJobGenerateRequest,
     current_admin: AdminUser = Depends(get_current_admin),
@@ -105,7 +110,9 @@ def generate_job_draft(
     )
 
 
-@router.post("/ats/criteria/generate/{job_id}", response_model=AICriteriaGenerateResponse)
+@router.post(
+    "/ats/criteria/generate/{job_id}",
+    dependencies=[Depends(require_menu_access("/admin/ats"))], response_model=AICriteriaGenerateResponse)
 def generate_ats_criteria(
     job_id: str,
     payload: AICriteriaGenerateRequest,
@@ -159,7 +166,9 @@ def generate_ats_criteria(
     )
 
 
-@router.post("/jobs/{job_id}/jd/generate", response_model=JDGenerateResponse)
+@router.post(
+    "/jobs/{job_id}/jd/generate",
+    dependencies=[Depends(require_menu_access("/admin/jobs"))], response_model=JDGenerateResponse)
 def generate_formal_jd(
     job_id: str,
     payload: JDGenerateRequest,
@@ -219,7 +228,9 @@ def generate_formal_jd(
 
 
 @router.post(
-    "/career-applications/{application_id}/interview-prep/generate", response_model=InterviewPrepGenerateResponse
+    "/career-applications/{application_id}/interview-prep/generate",
+    dependencies=[Depends(require_any_menu("/admin/career-applications", "/admin/ats"))],
+    response_model=InterviewPrepGenerateResponse
 )
 def generate_interview_prep(
     application_id: str,

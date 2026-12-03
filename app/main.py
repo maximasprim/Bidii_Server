@@ -55,6 +55,7 @@ if settings.performance_module_enabled:
     importlib.import_module("app.models.performance")
 
 importlib.import_module("app.models.app_migration")  # registers the one-time-steps table so create_all builds it
+importlib.import_module("app.models.access_role")  # registers the custom dashboard roles table so create_all builds it
 
 Base.metadata.create_all(bind=engine)
 
@@ -218,6 +219,12 @@ def _migrate_schema() -> None:
             statements.append("ALTER TABLE contact_messages ADD COLUMN handled_at TIMESTAMP WITH TIME ZONE")
         if "handled_by_id" not in columns:
             statements.append("ALTER TABLE contact_messages ADD COLUMN handled_by_id VARCHAR(36)")
+
+    if "performance_roles" in existing_tables:
+        # Job role -> suggested dashboard role for new logins (nullable, so existing rows are untouched).
+        pr_columns = {c["name"] for c in inspector.get_columns("performance_roles")}
+        if "default_access_role" not in pr_columns:
+            statements.append("ALTER TABLE performance_roles ADD COLUMN default_access_role VARCHAR(20)")
 
     if not statements:
         return

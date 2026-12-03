@@ -21,6 +21,7 @@ from app.schemas.training import AckPerson, TrainingList, TrainingPatch, Trainin
 from app.services import training_storage as storage
 from app.services.auth import get_current_admin
 from app.services.internal_notifications import notify
+from app.services import access_roles
 from app.services.role_permissions import ALL_ROLES, require_menu_access
 
 logger = logging.getLogger("bidii.training")
@@ -57,7 +58,7 @@ def _eligible_users(db: Session, m: TrainingMaterial) -> list[AdminUser]:
     return [u for u in users if u.role in m.audience_roles or u.role in MANAGER_ROLES]
 
 
-def _parse_roles(raw: str | None) -> list[str]:
+def _parse_roles(raw: str | None, db: Session | None = None) -> list[str]:
     if not raw or not raw.strip():
         return []
     try:
@@ -65,7 +66,7 @@ def _parse_roles(raw: str | None) -> list[str]:
     except ValueError as exc:
         raise HTTPException(status_code=422, detail="audience_roles must be a list of roles.") from exc
     roles = [str(r) for r in roles if str(r).strip()]
-    bad = [r for r in roles if r not in KNOWN_ROLES]
+    bad = [r for r in roles if r not in KNOWN_ROLES and not (db is not None and access_roles.is_known_role(db, r))]
     if bad:
         raise HTTPException(status_code=422, detail=f"Unknown role(s): {', '.join(bad)}")
     return sorted(set(roles) - {"admin"})  # admin always sees everything
@@ -262,7 +263,7 @@ async def create_material(
 
     m = TrainingMaterial(
         id=str(uuid.uuid4()), title=title.strip(), description=(description or "").strip() or None, category=category,
-        kind="link", external_url=link, audience_roles=_parse_roles(audience_roles), requires_ack=requires_ack,
+        kind="link", external_url=link, audience_roles=_parse_roles(audience_roles, db), requires_ack=requires_ack,
         is_published=is_published, created_by_id=admin.id,
     )
     if not m.title:
@@ -309,7 +310,7 @@ def update_material(material_id: str, payload: TrainingPatch, db: Session = Depe
         if not m.file_path:
             m.external_url = payload.external_url
     if "audience_roles" in sent:
-        m.audience_roles = _parse_roles(",".join(payload.audience_roles or []))
+        m.audience_roles = _parse_roles(",".join(payload.audience_roles or []), db)
     if "requires_ack" in sent and payload.requires_ack is not None:
         m.requires_ack = payload.requires_ack
     if "is_published" in sent and payload.is_published is not None:

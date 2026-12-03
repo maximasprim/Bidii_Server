@@ -7,14 +7,10 @@ file only owns saving the (admin-reviewed) content and rendering/
 downloading the PDF from whatever's currently saved, exactly the same
 split as app/routers/admin_jobs.py's formal-JD section.
 
-No require_menu_access dependency here on purpose - the underlying
-career-applications endpoints this sits alongside (see
-GET/PATCH/DELETE /api/admin/career-applications... in admin.py) don't
-have one either, and this feature is reachable from both the Career
-Applications list and the Candidate Screening detail page, which are
-gated by two different (and not always co-granted) menu permissions -
-any logged-in admin who can already see a candidate can prep for their
-interview.
+Guarded with require_any_menu (not a single menu) on purpose: this feature is reachable from both the Career
+Applications list and the Candidate Screening detail page, which are gated by two different (and not always
+co-granted) menu permissions - so a role that can open EITHER page can prep for an interview, and a role that
+can open neither is refused.
 """
 
 import io
@@ -27,13 +23,14 @@ from app.database import get_db
 from app.models.career_application import CareerApplication
 from app.models.job_opening import JobOpening
 from app.schemas.interview_prep import InterviewPrepContent, InterviewPrepResponse, InterviewPrepUpdateRequest
+from app.services.role_permissions import require_any_menu
 from app.services.auth import get_current_admin
 from app.services.interview_prep_pdf import render_interview_prep_pdf
 
 router = APIRouter(
     prefix="/api/admin/career-applications",
     tags=["admin-interview-prep"],
-    dependencies=[Depends(get_current_admin)],
+    dependencies=[Depends(get_current_admin), Depends(require_any_menu("/admin/career-applications", "/admin/ats"))],
 )
 
 

@@ -29,7 +29,10 @@ else:
 class AdminUserCreate(BaseModel):
     username: str = Field(min_length=3, max_length=100)
     password: str = Field(min_length=8, max_length=200)
-    role: AdminRole = "admin"
+    # Validated against the built-in roles plus any custom roles (see app/services/access_roles.py) by the router.
+    role: str | None = Field(default=None, min_length=2, max_length=20)
+    # Optional: the performance job role for the new staff profile. When `role` is left out, the job role's default access role is used.
+    performance_role_id: str | None = None
     # Used only when the Staff Performance module is on: the name on the staff profile that is created with the login.
     full_name: str | None = Field(default=None, min_length=2, max_length=150)
     # Meaningful only for role="loan_officer" (their home branch) - ignored
@@ -46,7 +49,7 @@ class AdminUserUpdate(BaseModel):
 
     username: str | None = Field(default=None, min_length=3, max_length=100)
     password: str | None = Field(default=None, min_length=8, max_length=200)
-    role: AdminRole | None = None
+    role: str | None = Field(default=None, min_length=2, max_length=20)
     email: EmailStr | None = None
     is_active: bool | None = None
     branch_id: str | None = None
@@ -64,6 +67,12 @@ class AdminUserRead(BaseModel):
     branch_id: str | None = None
     managed_branch_ids: list[str] | None = None
     created_at: datetime
+    # Filled by the user list only: the dashboard role's display name, and (Staff Performance on) the person's job role
+    # with the access role that job role suggests, so a mismatch is visible at a glance.
+    role_label: str | None = None
+    job_role_name: str | None = None
+    suggested_role: str | None = None
+    suggested_role_label: str | None = None
 
 
 class AdminUserCreateResponse(BaseModel):

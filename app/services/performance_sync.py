@@ -48,8 +48,13 @@ def _unit_for_branch(db: Session, branch_id: str | None) -> str | None:
     return ids[0] if len(ids) == 1 else None
 
 
-def ensure_profile(db: Session, user: AdminUser, *, full_name: str | None = None, actor: str = "system", commit: bool = True) -> tuple[StaffProfile, str]:
-    """Returns (profile, how) where how is 'existing' | 'linked' | 'created'."""
+def ensure_profile(
+    db: Session, user: AdminUser, *, full_name: str | None = None, actor: str = "system", commit: bool = True, performance_role_id: str | None = None
+) -> tuple[StaffProfile, str]:
+    """Returns (profile, how) where how is 'existing' | 'linked' | 'created'.
+
+    `performance_role_id` (optional) is the job role a NEWLY created profile starts with, instead of the "General staff" placeholder.
+    A profile that already exists or is linked by name keeps its own job role."""
     profile = db.query(StaffProfile).filter(StaffProfile.admin_user_id == user.id).first()
     if profile is not None:
         return profile, "existing"
@@ -59,7 +64,7 @@ def ensure_profile(db: Session, user: AdminUser, *, full_name: str | None = None
         matches[0].admin_user_id = user.id
         profile, how = matches[0], "linked"
     else:
-        profile = StaffProfile(admin_user_id=user.id, full_name=name, performance_role_id=default_role(db).id, unit_id=_unit_for_branch(db, user.branch_id), status="active", is_active=bool(user.is_active))
+        profile = StaffProfile(admin_user_id=user.id, full_name=name, performance_role_id=performance_role_id or default_role(db).id, unit_id=_unit_for_branch(db, user.branch_id), status="active", is_active=bool(user.is_active))
         db.add(profile)
         db.flush()
         db.add(StaffAssignmentHistory(profile_id=profile.id, unit_id=profile.unit_id, manager_id=None, performance_role_id=profile.performance_role_id, effective_from=today_nairobi(), reason="Created with the login", created_by=actor))

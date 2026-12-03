@@ -55,6 +55,9 @@ class PerformanceRole(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     # Seeded roles can be edited/deactivated but never hard-deleted.
     is_system: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Optional: the dashboard ("access") role a NEW login for this job starts with, e.g. Customer Service Officer -> customer_service.
+    # Only a suggestion used when a login is created; changing it never changes anyone's existing access. Never "admin".
+    default_access_role: Mapped[str | None] = mapped_column(String(20), nullable=True, default=None)
     # Optional per-role override of the org-wide settings (any valid subset).
     config_overrides: Mapped[dict | None] = mapped_column(JSON, nullable=True, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

@@ -89,6 +89,7 @@ class PerformanceRoleCreate(BaseModel):
     department: str | None = Field(default=None, max_length=120)
     kind: RoleKind = "appraisal"
     config_overrides: dict[str, Any] | None = None
+    default_access_role: str | None = Field(default=None, max_length=20)
 
 
 class PerformanceRoleUpdate(BaseModel):
@@ -99,6 +100,7 @@ class PerformanceRoleUpdate(BaseModel):
     is_active: bool | None = None
     config_overrides: dict[str, Any] | None = None
     clear_config_overrides: bool = False
+    default_access_role: str | None = Field(default=None, max_length=20)  # send null to clear it
 
 
 class PerformanceRoleRead(BaseModel):
@@ -113,6 +115,8 @@ class PerformanceRoleRead(BaseModel):
     is_active: bool
     is_system: bool
     config_overrides: dict[str, Any] | None = None
+    default_access_role: str | None = None
+    default_access_role_label: str | None = None
     staff_count: int = 0
     # Highest saved JD version (None until a JD exists) and whether its KPI weights total 100,
     # i.e. whether this role can be used for scoring yet.

@@ -11,9 +11,10 @@ from app.schemas.loan_tier import (
     LoanTierUpdate,
     LoanTierUpdateResponse,
 )
+from app.services.role_permissions import require_menu_access
 from app.services.auth import get_current_admin
 
-router = APIRouter(prefix="/api/admin/loan-tiers", tags=["admin-loan-tiers"], dependencies=[Depends(get_current_admin)])
+router = APIRouter(prefix="/api/admin/loan-tiers", tags=["admin-loan-tiers"], dependencies=[Depends(get_current_admin), Depends(require_menu_access("/admin/loan-terms"))])
 
 
 @router.get("", response_model=LoanTierListResponse)

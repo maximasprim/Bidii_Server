@@ -8,8 +8,6 @@ enum). Run only under PERF_TEST_FLAG=off (see run.sh).
 
 import json
 from pathlib import Path
-from typing import get_args
-
 import pytest
 
 from performance_tests.conftest import FLAG_ON, add_user, token_headers
@@ -44,14 +42,21 @@ def test_menus_roles_and_defaults_are_exactly_the_original():
     assert {k: list(v) for k, v in rp.DEFAULT_MENU_ACCESS.items()} == GOLDEN["default_menu_access"]
 
 
-def test_admin_role_enum_is_the_original_and_rejects_staff():
-    from pydantic import ValidationError
+def test_built_in_roles_are_the_original_and_staff_is_rejected(client, db):
+    """
+    Role validation moved from a fixed list in the schema to a database-backed check (so custom roles can exist). With the
+    module off the built-in list must still be exactly the original one, and "staff" must still be refused.
+    """
+    from app.services import access_roles
 
-    from app.schemas.admin_user import AdminUserCreate
-
-    assert list(get_args(AdminUserCreate.model_fields["role"].annotation)) == GOLDEN["admin_roles"]
-    with pytest.raises(ValidationError):
-        AdminUserCreate(username="someone", password="longenough123", role="staff")
+    assert [i["key"] for i in access_roles.role_catalog(db) if not i["is_custom"]] == GOLDEN["admin_roles"]
+    admin = add_user(db, "admin1", "admin")
+    r = client.post(
+        "/api/admin/users",
+        json={"username": "someone", "password": "longenough123", "role": "staff"},
+        headers=token_headers(admin),
+    )
+    assert r.status_code == 422
 
 
 def test_module_code_is_never_imported_when_disabled():

@@ -31,6 +31,7 @@ from app.services.loan_export import (
     build_loan_applications_workbook,
     export_to_google_sheets,
 )
+from app.services import access_roles
 from app.services.role_permissions import require_menu_access
 
 logger = logging.getLogger("bidii.admin_loan_export")
@@ -61,7 +62,7 @@ def _scoped_loan_applications(
     elif current_admin.role in AGENT_ROLES:
         query = query.filter(LoanApplication.assigned_loan_officer_id == current_admin.id)
     elif current_admin.role != "admin":
-        query = query.filter(False)  # noqa: E712 - unrecognised role sees nothing, not everything
+        query = access_roles.apply_custom_loan_view(db, query, current_admin)  # custom role: its "loan view"; else nothing
 
     if status_filter:
         query = query.filter(LoanApplication.status == status_filter)

@@ -18,6 +18,7 @@ from app.schemas.job_opening import (
     JobOpeningUpdateResponse,
     JobOpeningWithCount,
 )
+from app.services.role_permissions import require_any_menu, require_menu_access
 from app.services.auth import get_current_admin
 from app.services.slugify import slugify
 from app.models.ats import ATSConfiguration
@@ -38,7 +39,9 @@ def _unique_slug(db: Session, base_slug: str, exclude_id: str | None = None) -> 
         suffix += 1
 
 
-@router.get("", response_model=AdminJobOpeningListResponse)
+@router.get(
+    "",
+    dependencies=[Depends(require_any_menu("/admin/jobs", "/admin/ats", "/admin/career-applications"))], response_model=AdminJobOpeningListResponse)
 def list_all_jobs(db: Session = Depends(get_db)) -> AdminJobOpeningListResponse:
     """Includes closed postings, and an application_count per job for the vetting view."""
     counts = dict(
@@ -55,7 +58,9 @@ def list_all_jobs(db: Session = Depends(get_db)) -> AdminJobOpeningListResponse:
     )
 
 
-@router.post("", response_model=JobOpeningCreateResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "",
+    dependencies=[Depends(require_menu_access("/admin/jobs"))], response_model=JobOpeningCreateResponse, status_code=status.HTTP_201_CREATED)
 def create_job(payload: JobOpeningCreate, db: Session = Depends(get_db)) -> JobOpeningCreateResponse:
     base_slug = slugify(payload.slug or f"{payload.title}-{payload.location}")
     slug = _unique_slug(db, base_slug)
@@ -78,7 +83,9 @@ def create_job(payload: JobOpeningCreate, db: Session = Depends(get_db)) -> JobO
     return JobOpeningCreateResponse(data=JobOpeningRead.model_validate(job))
 
 
-@router.patch("/{job_id}", response_model=JobOpeningUpdateResponse)
+@router.patch(
+    "/{job_id}",
+    dependencies=[Depends(require_menu_access("/admin/jobs"))], response_model=JobOpeningUpdateResponse)
 def update_job(job_id: str, payload: JobOpeningUpdate, db: Session = Depends(get_db)) -> JobOpeningUpdateResponse:
     job = db.query(JobOpening).filter(JobOpening.id == job_id).first()
     if job is None:
@@ -112,7 +119,9 @@ def update_job(job_id: str, payload: JobOpeningUpdate, db: Session = Depends(get
     return JobOpeningUpdateResponse(data=JobOpeningRead.model_validate(job))
 
 
-@router.delete("/{job_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{job_id}",
+    dependencies=[Depends(require_menu_access("/admin/jobs"))], status_code=status.HTTP_204_NO_CONTENT)
 def delete_job(job_id: str, db: Session = Depends(get_db)) -> None:
     job = db.query(JobOpening).filter(JobOpening.id == job_id).first()
     if job is None:
@@ -148,7 +157,9 @@ def delete_job(job_id: str, db: Session = Depends(get_db)) -> None:
 # ---------------------------------------------------------------------------
 
 
-@router.get("/{job_id}/jd", response_model=JDResponse)
+@router.get(
+    "/{job_id}/jd",
+    dependencies=[Depends(require_any_menu("/admin/jobs", "/admin/ats", "/admin/career-applications"))], response_model=JDResponse)
 def get_job_description(job_id: str, db: Session = Depends(get_db)) -> JDResponse:
     job = db.query(JobOpening).filter(JobOpening.id == job_id).first()
     if job is None:
@@ -159,7 +170,9 @@ def get_job_description(job_id: str, db: Session = Depends(get_db)) -> JDRespons
     return JDResponse(data=content, warnings=jd_warnings(content.model_dump()))
 
 
-@router.put("/{job_id}/jd", response_model=JDResponse)
+@router.put(
+    "/{job_id}/jd",
+    dependencies=[Depends(require_menu_access("/admin/jobs"))], response_model=JDResponse)
 def save_job_description(job_id: str, payload: JDUpdateRequest, db: Session = Depends(get_db)) -> JDResponse:
     """
     Saves (admin-reviewed, possibly hand-edited) JD content for this job.
@@ -192,7 +205,9 @@ def save_job_description(job_id: str, payload: JDUpdateRequest, db: Session = De
     return JDResponse(data=JDContent.model_validate(job.jd_content), warnings=warnings)
 
 
-@router.get("/{job_id}/jd/pdf")
+@router.get(
+    "/{job_id}/jd/pdf",
+    dependencies=[Depends(require_any_menu("/admin/jobs", "/admin/ats", "/admin/career-applications"))],)
 def download_job_description_pdf(job_id: str, db: Session = Depends(get_db)):
     """
     Renders the currently-saved jd_content into the fixed-format PDF and

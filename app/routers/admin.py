@@ -52,7 +52,8 @@ from app.services.auto_tasks import drop_tasks_for, sync_career_application, syn
 from app.services.loan_search import apply_branch_filter, apply_loan_search
 from app.services.loan_application_presenter import to_loan_application_list_items, to_loan_application_read
 from app.services.notifications import maybe_auto_notify
-from app.services.role_permissions import require_menu_access
+from app.services import access_roles
+from app.services.role_permissions import get_effective_menus_for_role, require_any_menu, require_menu_access
 from app.services.storage import supabase, BUCKET
 
 settings = get_settings()
@@ -105,15 +106,23 @@ def get_dashboard_stats(
     seven_days_ago = datetime.now(timezone.utc) - timedelta(days=7)
 
     branch_scoped = current_admin.role in ("branch_office_admin", "loan_officer")
+    no_contacts = no_careers = False  # only a custom role can have these hidden (set below)
     loan_base = db.query(LoanApplication)
     if current_admin.role == "branch_office_admin":
         loan_base = loan_base.filter(LoanApplication.assigned_branch_id.in_(current_admin.managed_branch_ids or []))
     elif current_admin.role == "loan_officer":
         loan_base = loan_base.filter(LoanApplication.assigned_branch_id == current_admin.branch_id)
+    elif access_roles.is_custom_role(db, current_admin.role):
+        # A custom role only gets figures for areas it can open: loans per its "loan view", contacts / careers per its menus.
+        # (Built-in roles keep exactly the figures they always had.)
+        loan_base = access_roles.apply_custom_loan_view(db, loan_base, current_admin)
+        menus = set(get_effective_menus_for_role(db, current_admin.role))
+        no_contacts = "/admin/contacts" not in menus
+        no_careers = not menus & {"/admin/career-applications", "/admin/ats"}
 
-    total_contacts = 0 if branch_scoped else (db.query(func.count(ContactMessage.id)).scalar() or 0)
+    total_contacts = 0 if (branch_scoped or no_contacts) else (db.query(func.count(ContactMessage.id)).scalar() or 0)
     total_loans = loan_base.with_entities(func.count(LoanApplication.id)).scalar() or 0
-    total_careers = 0 if branch_scoped else (db.query(func.count(CareerApplication.id)).scalar() or 0)
+    total_careers = 0 if (branch_scoped or no_careers) else (db.query(func.count(CareerApplication.id)).scalar() or 0)
 
     loan_status_rows = (
         loan_base.with_entities(LoanApplication.status, func.count(LoanApplication.id))
@@ -124,7 +133,7 @@ def get_dashboard_stats(
     for s in LoanApplicationStatus:
         loan_by_status.setdefault(s.value, 0)
 
-    if branch_scoped:
+    if branch_scoped or no_careers:
         career_by_status: dict[str, int] = {s.value: 0 for s in CareerApplicationStatus}
     else:
         career_status_rows = (
@@ -158,7 +167,7 @@ def get_dashboard_stats(
 
     contacts_recent = (
         0
-        if branch_scoped
+        if (branch_scoped or no_contacts)
         else (db.query(func.count(ContactMessage.id)).filter(ContactMessage.created_at >= seven_days_ago).scalar() or 0)
     )
     loans_recent = (
@@ -169,7 +178,7 @@ def get_dashboard_stats(
     )
     careers_recent = (
         0
-        if branch_scoped
+        if (branch_scoped or no_careers)
         else (db.query(func.count(CareerApplication.id)).filter(CareerApplication.created_at >= seven_days_ago).scalar() or 0)
     )
 
@@ -189,7 +198,9 @@ def get_dashboard_stats(
     )
 
 
-@router.get("/contacts", response_model=PaginatedContacts)
+@router.get(
+    "/contacts",
+    dependencies=[Depends(require_menu_access("/admin/contacts"))], response_model=PaginatedContacts)
 def list_contacts(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
@@ -286,7 +297,8 @@ def list_loan_applications(
     elif current_admin.role in AGENT_ROLES:
         query = query.filter(LoanApplication.assigned_loan_officer_id == current_admin.id)
     elif current_admin.role != "admin":
-        query = query.filter(False)  # noqa: E712 - safe default: unrecognised role sees nothing, not everything
+        # A custom role sees what its "loan view" setting allows (default: nothing); any other role sees nothing, not everything.
+        query = access_roles.apply_custom_loan_view(db, query, current_admin)
 
     if status_filter:
         query = query.filter(LoanApplication.status == status_filter)
@@ -621,7 +633,9 @@ def list_branch_loan_officers(
     return [AdminUserRead.model_validate(o) for o in officers]
 
 
-@router.get("/career-applications", response_model=PaginatedCareerApplications)
+@router.get(
+    "/career-applications",
+    dependencies=[Depends(require_any_menu("/admin/career-applications", "/admin/ats"))], response_model=PaginatedCareerApplications)
 def list_career_applications(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
@@ -660,7 +674,9 @@ def list_career_applications(
     )
 
 
-@router.patch("/career-applications/{application_id}", response_model=CareerApplicationRead)
+@router.patch(
+    "/career-applications/{application_id}",
+    dependencies=[Depends(require_any_menu("/admin/career-applications", "/admin/ats"))], response_model=CareerApplicationRead)
 def update_career_application_status(
     application_id: str, payload: StatusUpdate, db: Session = Depends(get_db)
 ) -> CareerApplicationRead:
@@ -688,7 +704,9 @@ def update_career_application_status(
     return CareerApplicationRead.model_validate(record)
 
 
-@router.delete("/career-applications/{application_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/career-applications/{application_id}",
+    dependencies=[Depends(require_menu_access("/admin/career-applications"))], status_code=status.HTTP_204_NO_CONTENT)
 def delete_career_application(application_id: str, db: Session = Depends(get_db)) -> None:
     """
     Hard delete, including everything that references this application by
@@ -741,7 +759,9 @@ def delete_career_application(application_id: str, db: Session = Depends(get_db)
 #         filename=record.cv_original_filename,
 #         media_type="application/pdf",
 #     )
-@router.get("/career-applications/{application_id}/cv")
+@router.get(
+    "/career-applications/{application_id}/cv",
+    dependencies=[Depends(require_any_menu("/admin/career-applications", "/admin/ats"))],)
 def download_career_application_cv(
     application_id: str,
     db: Session = Depends(get_db),
@@ -792,10 +812,61 @@ def download_career_application_cv(
 # ---------------------------------------------------------------------------
 
 
+def _resolve_new_user_role(db: Session, payload: AdminUserCreate) -> tuple[str, str | None]:
+    """
+    The access role for a new login, and the job role (if any) for its staff profile.
+    An explicit role wins. With none given: the job role's default access role if it has one, else "admin" exactly as before
+    (but a job role WITHOUT a default is an error: nobody is silently made an administrator because a job role was picked).
+    """
+    job_role_id: str | None = None
+    suggested: str | None = None
+    if payload.performance_role_id:
+        if not get_settings().performance_module_enabled:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Job roles need the Staff Performance module.")
+        from app.models.performance import PerformanceRole
+
+        job = db.get(PerformanceRole, payload.performance_role_id)
+        if job is None or not job.is_active:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="That job role doesn't exist or is switched off.")
+        job_role_id, suggested = job.id, job.default_access_role
+
+    role = payload.role
+    if role is None:
+        if payload.performance_role_id and not (suggested and access_roles.is_known_role(db, suggested)):
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="This job role has no default access role. Choose a role for the login.")
+        role = suggested or "admin"
+    if not access_roles.is_known_role(db, role):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f'"{role}" is not a valid role.')
+    return role, job_role_id
+
+
 @router.get("/users", response_model=AdminUserListResponse, dependencies=[Depends(require_roles("admin"))])
 def list_admin_users(db: Session = Depends(get_db)) -> AdminUserListResponse:
     users = db.query(AdminUser).order_by(AdminUser.created_at.asc()).all()
-    return AdminUserListResponse(items=[AdminUserRead.model_validate(u) for u in users])
+    labels = {item["key"]: item["label"] for item in access_roles.role_catalog(db)}
+    job_by_user: dict[str, tuple[str, str | None]] = {}
+    if get_settings().performance_module_enabled:
+        # Which job role each login has, and which access role that job role suggests (shown so a mismatch is easy to spot).
+        from app.models.performance import PerformanceRole, StaffProfile
+
+        rows = (
+            db.query(StaffProfile.admin_user_id, PerformanceRole.name, PerformanceRole.default_access_role)
+            .join(PerformanceRole, PerformanceRole.id == StaffProfile.performance_role_id)
+            .filter(StaffProfile.admin_user_id.isnot(None))
+            .all()
+        )
+        job_by_user = {uid: (name, suggested) for uid, name, suggested in rows}
+    items = []
+    for u in users:
+        item = AdminUserRead.model_validate(u)
+        item.role_label = labels.get(u.role, u.role)
+        job = job_by_user.get(u.id)
+        if job is not None:
+            item.job_role_name = job[0]
+            if job[1] and job[1] in labels:
+                item.suggested_role, item.suggested_role_label = job[1], labels[job[1]]
+        items.append(item)
+    return AdminUserListResponse(items=items)
 
 
 @router.post(
@@ -824,10 +895,12 @@ def create_admin_user(
         if missing:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Unknown branch id(s): {', '.join(missing)}")
 
+    role, job_role_id = _resolve_new_user_role(db, payload)
+
     user = AdminUser(
         username=payload.username,
         password_hash=hash_password(payload.password),
-        role=payload.role,
+        role=role,
         email=payload.email,
         branch_id=payload.branch_id,
         managed_branch_ids=payload.managed_branch_ids,
@@ -841,7 +914,7 @@ def create_admin_user(
         try:
             from app.services.performance_sync import ensure_profile
 
-            ensure_profile(db, user, full_name=payload.full_name, actor=current_admin.username)
+            ensure_profile(db, user, full_name=payload.full_name, actor=current_admin.username, performance_role_id=job_role_id)
         except Exception:  # noqa: BLE001
             db.rollback()
             logger.exception("Could not create the staff profile for %r; it will be created at the next start.", user.username)
@@ -1054,6 +1127,8 @@ def update_admin_user(
         user.password_hash = hash_password(payload.password)
 
     if payload.role is not None:
+        if not access_roles.is_known_role(db, payload.role):
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f'"{payload.role}" is not a valid role.')
         user.role = payload.role
 
     if payload.email is not None:

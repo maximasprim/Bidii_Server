@@ -105,7 +105,9 @@ from app.services.performance_scope import PerformanceScope, get_performance_sco
 from app.services.performance_time import today_nairobi
 from app.services import performance_permissions as perm
 from app.services.performance_permissions import needs
-from app.services.role_permissions import CONFIGURABLE_ROLES, get_all_effective_permissions, get_effective_menus_for_role, require_menu_access
+from app.services import access_roles
+from app.services.access_roles import configurable_roles
+from app.services.role_permissions import get_all_effective_permissions, get_effective_menus_for_role, require_menu_access
 
 logger = logging.getLogger("bidii.performance")
 
@@ -216,9 +218,11 @@ def _role_reads(db: Session, roles: list[PerformanceRole]) -> list[PerformanceRo
     if latest:
         for k in db.query(PerformanceKpi).filter(PerformanceKpi.role_version_id.in_([v.id for v in latest.values()])):
             kpis_by_version.setdefault(k.role_version_id, []).append(k)
+    labels = {item["key"]: item["label"] for item in access_roles.role_catalog(db)} if any(r.default_access_role for r in roles) else {}
     out = []
     for role in roles:
         data = PerformanceRoleRead.model_validate(role)
+        data.default_access_role_label = labels.get(role.default_access_role) if role.default_access_role else None
         data.staff_count = staff_counts.get(role.id, 0)
         version = latest.get(role.id)
         kpis = kpis_by_version.get(version.id, []) if version else []
@@ -468,9 +472,18 @@ def _check_overrides(overrides: dict | None) -> None:
             raise HTTPException(status_code=400, detail=f"Invalid role override: {exc}") from exc
 
 
+def _check_default_access_role(db: Session, value: str | None) -> None:
+    """A job role may suggest a dashboard role for new logins. Never "admin", and it must exist."""
+    if not value:
+        return
+    if value == "admin" or not access_roles.is_known_role(db, value):
+        raise HTTPException(status_code=422, detail="Choose an existing dashboard role (not Admin) as the default access role.")
+
+
 @router.post("/roles", response_model=PerformanceRoleWriteResponse, status_code=201, dependencies=[needs("roles.edit")])
 def create_role(payload: PerformanceRoleCreate, db: Session = Depends(get_db), current_admin: AdminUser = Depends(get_current_admin)):
     ensure_defaults(db)
+    _check_default_access_role(db, payload.default_access_role)
     key = _slug(payload.key or payload.name)
     if not key:
         raise HTTPException(status_code=400, detail="Give the role a name made of letters or numbers.")
@@ -479,7 +492,7 @@ def create_role(payload: PerformanceRoleCreate, db: Session = Depends(get_db), c
     _check_overrides(payload.config_overrides)
     role = PerformanceRole(
         key=key, name=payload.name.strip(), description=payload.description, department=payload.department,
-        kind=payload.kind, config_overrides=payload.config_overrides or None,
+        kind=payload.kind, config_overrides=payload.config_overrides or None, default_access_role=payload.default_access_role or None,
     )
     db.add(role)
     db.commit()
@@ -497,6 +510,9 @@ def update_role(role_id: str, payload: PerformanceRoleUpdate, db: Session = Depe
     clear = changes.pop("clear_config_overrides", False)
     if "config_overrides" in changes:
         _check_overrides(changes["config_overrides"])
+    if "default_access_role" in changes:
+        _check_default_access_role(db, changes["default_access_role"])
+        changes["default_access_role"] = changes["default_access_role"] or None
     for field, value in changes.items():
         setattr(role, field, value)
     if clear:
@@ -782,15 +798,10 @@ def create_staff(payload: StaffProfileCreate, db: Session = Depends(get_db), cur
         if payload.admin_user_id:
             raise HTTPException(status_code=422, detail="Choose an existing login or create a new one, not both.")
         from app.services.auth import hash_password
-        from pydantic import TypeAdapter, ValidationError
+        from app.services import access_roles
 
-        from app.schemas.admin_user import AdminRole
-
-        try:
-            TypeAdapter(AdminRole).validate_python(payload.login.role)
-            valid = payload.login.role != "admin"  # administrator logins are made from Admin Users
-        except ValidationError:
-            valid = False
+        # administrator logins are made from Admin Users; any other built-in or custom role is fine
+        valid = payload.login.role != "admin" and access_roles.is_known_role(db, payload.login.role)
         if not valid:
             raise HTTPException(status_code=422, detail="That isn't a valid role.")
         if db.query(AdminUser).filter(AdminUser.username == payload.login.username).first():
@@ -974,7 +985,7 @@ def my_performance_permissions(admin: AdminUser = Depends(get_current_admin), db
 
 @router.get("/permissions", dependencies=[admin_only])
 def permission_matrix(db: Session = Depends(get_db)) -> dict[str, Any]:
-    roles = [perm.LINE_MANAGER, *CONFIGURABLE_ROLES]  # "line managers" first: the team-only column
+    roles = [perm.LINE_MANAGER, *configurable_roles(db)]  # "line managers" first: the team-only column
     over: dict[str, dict[str, bool]] = {r: {} for r in roles}
     for row in db.query(PerformancePermissionGrant):
         if row.role in over:
@@ -1001,7 +1012,7 @@ def permission_matrix(db: Session = Depends(get_db)) -> dict[str, Any]:
 def set_permission(body: PermissionSet, admin: AdminUser = Depends(get_current_admin), db: Session = Depends(get_db)) -> dict[str, Any]:
     if body.role == perm.ADMIN:
         raise HTTPException(status_code=422, detail="Administrators always have every permission.")
-    if body.role not in CONFIGURABLE_ROLES and body.role != perm.LINE_MANAGER:
+    if body.role not in configurable_roles(db) and body.role != perm.LINE_MANAGER:
         raise HTTPException(status_code=422, detail="Unknown role.")
     cap = perm.BY_KEY.get(body.capability)
     if cap is None:
@@ -1031,7 +1042,7 @@ def reset_permissions(body: PermissionReset, admin: AdminUser = Depends(get_curr
     """Put one role (or every role) back to the built-in defaults."""
     q = db.query(PerformancePermissionGrant)
     if body.role is not None:
-        if body.role not in CONFIGURABLE_ROLES and body.role != perm.LINE_MANAGER:
+        if body.role not in configurable_roles(db) and body.role != perm.LINE_MANAGER:
             raise HTTPException(status_code=422, detail="Unknown role.")
         q = q.filter(PerformancePermissionGrant.role == body.role)
     removed = q.delete(synchronize_session=False)

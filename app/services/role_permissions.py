@@ -147,13 +147,18 @@ class RoleMenus:
 
 
 def get_all_effective_permissions(db: Session) -> list[RoleMenus]:
-    """Every configurable role's current effective permissions (DB override if one exists, else the default)."""
+    """Every configurable role's current effective permissions (DB override if one exists, else the default).
+
+    Built-in roles first (unchanged), then any custom roles created on the Roles & Permissions page. A custom role
+    has no built-in default: until menus are saved for it, it can open nothing.
+    """
     from app.models.role_permission import RolePermission
+    from app.services.access_roles import configurable_roles  # imported here: access_roles imports this module
 
     overrides = {row.role: row.allowed_menus for row in db.query(RolePermission).all()}
     return [
         RoleMenus(role=role, allowed_menus=overrides.get(role, DEFAULT_MENU_ACCESS.get(role, [])), is_default=role not in overrides)
-        for role in CONFIGURABLE_ROLES
+        for role in configurable_roles(db)
     ]
 
 
@@ -206,3 +211,24 @@ def require_menu_access(menu_path: str):
 
     return dependency
 
+
+
+def require_any_menu(*menu_paths: str):
+    """
+    Like require_menu_access, but passes when the role has AT LEAST ONE of `menu_paths`.
+
+    For endpoints that more than one page legitimately uses - e.g. the job list feeds both Job Listings and Candidate
+    Screening, and a candidate's record is opened from both Career Applications and Candidate Screening - so a role that can
+    open any of those pages keeps working, while a role that can open none of them is refused. Same data source as the
+    sidebar (the role's effective menus), re-read on every request.
+    """
+
+    def dependency(current_admin=Depends(get_current_admin), db: Session = Depends(get_db)):
+        if current_admin.role != "admin" and not set(menu_paths) & set(get_effective_menus_for_role(db, current_admin.role)):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Your role doesn't have access to this section.",
+            )
+        return current_admin
+
+    return dependency
