@@ -145,12 +145,12 @@ def _header_footer(canvas, doc, job_title: str):
             mask="auto",
         )
     canvas.setFont("Helvetica-Bold", 9)
-    canvas.drawString(doc.leftMargin, doc.bottomMargin - 0.6 * cm, f"JD – {job_title}")
+    canvas.drawString(doc.leftMargin, doc.bottomMargin - 0.6 * cm, f"JD - {job_title}")
     canvas.setFont("Helvetica", 8)
     canvas.drawCentredString(
         doc.pagesize[0] / 2,
         doc.bottomMargin - 0.6 * cm,
-        f"HR Document – JD - {date.today().year}",
+        f"HR Document - JD - {date.today().year}",
     )
     canvas.drawRightString(doc.pagesize[0] - doc.rightMargin, doc.bottomMargin - 0.6 * cm, str(canvas.getPageNumber()))
     canvas.restoreState()
@@ -313,7 +313,7 @@ def render_jd_pdf(*, job: "JobOpening", jd_content: dict, output_path) -> None:
 
     competency_lines = [Paragraph("<b>Performance and Behavioral Competencies</b>", _body), Spacer(1, 4)]
     for name, desc in _competencies(jd_content):
-        competency_lines.append(Paragraph(f"&#8658;&nbsp; <b>{name}</b> – {desc}", _body))
+        competency_lines.append(Paragraph(f"&#8658;&nbsp; <b>{name}</b> - {desc}", _body))
         competency_lines.append(Spacer(1, 3))
     competency_table = Table([[competency_lines]], colWidths=[17 * cm])
     competency_table.setStyle(

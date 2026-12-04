@@ -112,7 +112,7 @@ def month_end_of(d: date) -> date:
 
 
 def _n(v: Any, d: int = 0) -> str:
-    return "–" if v is None else f"{v:,.{d}f}"
+    return "-" if v is None else f"{v:,.{d}f}"
 
 
 def render_pdf(d: dict[str, Any]) -> bytes:
@@ -143,13 +143,13 @@ def render_pdf(d: dict[str, Any]) -> bytes:
     tiles = [[Paragraph(f"<font size=8 color='#5b6779'>{escape(t)}</font><br/><font size=17><b>{escape(v)}</b></font><br/><font size=7.5 color='#5b6779'>{escape(s)}</font>", ss["Normal"]) for t, v, s in (
         (f"{d['label']} achievement", f"{_n(m['achievement_pct'], 1)}%", ("no change" if delta == 0 else f"{delta:+.1f} pts vs last month") if delta is not None else "no previous month"),
         ("Year to date", f"{_n(y['achievement_pct'], 1)}%", f"{_n(y['actual'])} of {_n(y['target'])}"),
-        ("Year-end projection", f"{_n(d['year_end']['projected_pct'], 1)}%" if d["year_end"]["available"] else "–", "of annual target (indicative)" if d["year_end"]["available"] else "needs 3+ scored months"),
-        ("Results reported", f"{_n(d['completeness']['pct'], 0)}%" if d["completeness"]["pct"] is not None else "–", f"{d['completeness']['reported']} of {d['completeness']['expected']} staff"),
+        ("Year-end projection", f"{_n(d['year_end']['projected_pct'], 1)}%" if d["year_end"]["available"] else "-", "of annual target (indicative)" if d["year_end"]["available"] else "needs 3+ scored months"),
+        ("Results reported", f"{_n(d['completeness']['pct'], 0)}%" if d["completeness"]["pct"] is not None else "-", f"{d['completeness']['reported']} of {d['completeness']['expected']} staff"),
     )]]
     tt = Table(tiles, colWidths=[127] * 4)
     tt.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.5, rule), ("INNERGRID", (0, 0), (-1, -1), 0.5, rule), ("VALIGN", (0, 0), (-1, -1), "TOP"), ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]))
     story: list[Any] = [Paragraph("Staff performance: monthly board pack", h1), Paragraph(escape(f"{d['label']} · {d['headline']} · {m['scored_people']} people scored of {d['headcount']} · generated {d['generated_on']}"), sub), Spacer(1, 8), tt]
-    story += [Paragraph("Where people landed this month", h2), tbl([["Category", "People", "Share"]] + [[c["label"], str(c["count"]), "–" if c["share_pct"] is None else f"{c['share_pct']}%"] for c in d["categories"]], [230, 80, 80])]
+    story += [Paragraph("Where people landed this month", h2), tbl([["Category", "People", "Share"]] + [[c["label"], str(c["count"]), "-" if c["share_pct"] is None else f"{c['share_pct']}%"] for c in d["categories"]], [230, 80, 80])]
     if d["regions"]:
         story += [Paragraph("Regions", h2), tbl([["Region", "Achievement", "People"]] + [[r["name"], f"{_n(r['achievement_pct'], 1)}%", str(r["people"])] for r in d["regions"]], [230, 100, 80])]
 

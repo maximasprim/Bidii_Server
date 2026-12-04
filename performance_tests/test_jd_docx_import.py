@@ -46,7 +46,7 @@ EXPECTED = {
     "JD - Regional Manager": ("Regional Manager", "General Manager - Commercial", [10, 50, 20, 5, 15], [1, 5, 2, 1, 4], 6),
     "JD - Office Assistant": ("Office Assistant", "HR Officer", [35, 20, 15, 10, 20], [2, 2, 2, 2, 2], 4),
     "JD - Chief Operating Officer": ("Chief Operating Officer", "Chief Executive Officer", [20, 40, 20, 10, 10], [1, 3, 1, 2, 4], 6),
-    "JD - Debt Collection & Recovery Manager": ("Debt Collection & Recovery Manager", "Head – Credit, Risk and Compliance /General Manager", [60, 15, 10, 15], [5, 3, 2, 2], 6),
+    "JD - Debt Collection & Recovery Manager": ("Debt Collection & Recovery Manager", "Head - Credit, Risk and Compliance /General Manager", [60, 15, 10, 15], [5, 3, 2, 2], 6),
     "JD - Direct Sales Executive (Revised 2021)": ("Direct Sales Executives (DSEs) /BDO", "Sales Team Leader", [10, 40, 30, 10, 10], [1, 5, 2, 1, 2], 4),
 }
 

@@ -81,12 +81,14 @@ def _sync(
     reason: str,
     reopen_done: bool = False,  # the work is pending again (e.g. an appraisal returned to the staff member)
     refresh_title: bool = False,
+    handover: bool = True,  # False for chores that are worded the same for everyone: each person's copy is their own, not a hand-over
 ) -> None:
     existing = db.query(Task).filter(Task.source_type == source_type, Task.source_id == source_id).all()
     wanted = set(assignees)
 
     # Anyone who is no longer meant to have it (reassigned) loses it, if it was still open.
-    for t in existing:
+    # (Not for per-person chores, where other people's tasks under the same source are simply THEIR copies.)
+    for t in existing if handover else []:
         if t.assigned_to_id not in wanted and t.status in OPEN_TASK_STATUSES:
             _set_status(db, t, "cancelled", None, "Handed over to someone else.")
 
@@ -143,7 +145,7 @@ def sync_loan_application(db: Session, loan) -> None:
     """Call after a loan application is created, assigned, reassigned or its status changes."""
     try:
         status = loan.status.value if hasattr(loan.status, "value") else str(loan.status)
-        label = f"{loan.full_name} – {loan.product_name}"
+        label = f"{loan.full_name} - {loan.product_name}"
         details = f"{loan.tier_label} · KSh {loan.amount:,.0f} · {loan.phone}"
         # "Contacted" is not the end: the loan stays on the officer's list until it is approved or declined.
         closed = status in ("approved", "declined", "withdrawn")
@@ -151,7 +153,7 @@ def sync_loan_application(db: Session, loan) -> None:
             "cancelled" if status == "withdrawn" else "done" if closed
             else "following_up" if status == "contacted" else "in_progress" if status == "in_progress" else "open"
         )
-        contact_title = f"Follow up {label} – awaiting decision" if status == "contacted" else f"Contact {label}"
+        contact_title = f"Follow up {label} - awaiting decision" if status == "contacted" else f"Contact {label}"
 
         if loan.assigned_loan_officer_id:
             officer = [loan.assigned_loan_officer_id]
@@ -195,7 +197,7 @@ def sync_career_application(db: Session, application) -> None:
         hr = [u.id for u in db.query(AdminUser).filter(AdminUser.role == "hr", AdminUser.is_active.is_(True)).all()]
         _sync(
             db, source_type=CAREER_REVIEW, source_id=application.id, assignees=hr or [None],
-            title=f"Review application: {application.full_name} – {application.role}",
+            title=f"Review application: {application.full_name} - {application.role}",
             description=f"{application.email} · {application.phone}", priority="medium", area="recruitment",
             due=_today() + timedelta(days=3), path="/admin/career-applications", target=target,
             reason=f"career application {status}.",
@@ -359,7 +361,7 @@ def refresh_performance_tasks(db: Session) -> None:
                     description="From the performance system's reminders.",
                     priority="high" if "overdue" in row["message"].lower() else "medium", area="performance",
                     due=None, path=row["link"], target="open", reason="the performance system flagged this.",
-                    reopen_done=True, refresh_title=True,
+                    reopen_done=True, refresh_title=True, handover=False,
                 )
         # Chores that no longer appear in the list are finished.
         for t in db.query(Task).filter(Task.source_type == PERF_DUE, Task.status.in_(OPEN_TASK_STATUSES)).all():
