@@ -19,6 +19,10 @@ ADMIN_AND_HR = {
     "reports.recompute", "packs.generate", "ops.data_quality", "notifications.status", "locks.manage", "governance.notice", "retention.view",
 }
 
+# Added later, for the Tasks page (not Staff Performance routes): off for everyone but admin. They are enforced inside the Tasks code
+# (app/services/team_tasks.py, so the performance code stays unloaded when the module is off) - performance_tests/test_team_tasks.py proves it.
+TASKS_TEAM = {"tasks.view_team", "tasks.assign_team"}
+
 
 def put(client, w, who, role, capability, allowed, **extra):
     return client.put(f"{BASE}/permissions", json={"role": role, "capability": capability, "allowed": allowed, **extra}, headers=w.h[who])
@@ -37,8 +41,8 @@ def audit(client, w, who):  # a route guarded by "audit.view"
 
 
 def test_the_defaults_equal_the_old_hard_coded_rules():
-    assert set(perm.BY_KEY) == ADMIN_ONLY | ADMIN_AND_HR and len(perm.BY_KEY) == 27
-    for key in ADMIN_ONLY:
+    assert set(perm.BY_KEY) == ADMIN_ONLY | ADMIN_AND_HR | TASKS_TEAM and len(perm.BY_KEY) == 29
+    for key in ADMIN_ONLY | TASKS_TEAM:
         assert perm.BY_KEY[key].default_roles == ("admin",)
     for key in ADMIN_AND_HR:
         assert perm.BY_KEY[key].default_roles == ("admin", "hr")
@@ -52,7 +56,7 @@ def test_every_permission_is_enforced_by_at_least_one_route(client):
             key = getattr(dep.call, "capability", None)
             if key:
                 used.add(key)
-    assert used == set(perm.BY_KEY)
+    assert used | TASKS_TEAM == set(perm.BY_KEY) and not used & TASKS_TEAM  # the two Tasks permissions are checked in the Tasks code instead
 
 
 def test_nothing_changes_until_someone_changes_a_box(client, db):
@@ -135,7 +139,7 @@ def test_my_permissions_follow_changes_at_once(client, db):
 def test_the_matrix_describes_every_permission_for_every_role(client, db):
     w = build_world(client, db)
     d = client.get(f"{BASE}/permissions", headers=w.h["admin1"]).json()
-    assert "admin" not in d["roles"] and "hr" in d["roles"] and "line_manager" in d["roles"] and len(d["capabilities"]) == 27
+    assert "admin" not in d["roles"] and "hr" in d["roles"] and "line_manager" in d["roles"] and len(d["capabilities"]) == 29
     cap = next(c for c in d["capabilities"] if c["key"] == "staff.manage")
     assert cap["default_roles"] == ["admin", "hr"] and cap["group"] in d["groups"] and cap["sensitive"] is False
     assert cap["cells"]["hr"] == {"allowed": True, "default": True, "overridden": False, "menu_missing": cap["cells"]["hr"]["menu_missing"], "locked": False}

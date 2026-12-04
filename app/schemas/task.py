@@ -140,6 +140,7 @@ class TaskRead(BaseModel):
     can_edit: bool = False
     can_delete: bool = False
     can_reassign: bool = False
+    read_only: bool = False  # true when the task is only visible because it belongs to someone on your team
 
 
 class TaskDetail(TaskRead):

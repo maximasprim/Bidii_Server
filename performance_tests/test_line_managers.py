@@ -6,7 +6,7 @@ from app.models.performance import KpiEntry, PerformanceRole, StaffProfile, Staf
 from performance_tests.org import build_world
 
 BASE = "/api/admin/performance"
-TEAM_ACTIONS = ("targets.set", "targets.decide", "entries.reopen", "org.coverage", "staff.manage")
+TEAM_ACTIONS = ("targets.set", "targets.decide", "entries.reopen", "org.coverage", "staff.manage", "tasks.view_team", "tasks.assign_team")
 
 
 def grant(client, w, cap, allowed=True, who="admin1"):

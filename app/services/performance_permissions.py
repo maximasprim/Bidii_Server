@@ -38,6 +38,7 @@ ADMIN = "admin"
 LINE_MANAGER = "line_manager"  # not a dashboard role: a column meaning "managers, for their own team only"
 SETTINGS_MENU = "/admin/performance-settings"
 STAFF_MENU = "/admin/performance"
+TASKS_MENU = "/admin/tasks"
 
 
 @dataclass(frozen=True)
@@ -89,6 +90,13 @@ CAPABILITIES: tuple[Capability, ...] = (
     Capability("retention.view", "See staff due for data retention", "The list of leavers whose records are past the retention period.", "Governance", _AH),
     Capability("retention.anonymise", "Anonymise a person (cannot be undone)", "Permanently remove a leaver's personal details from performance records.", "Governance", _A, sensitive=True),
     Capability("audit.view", "View the audit log", "Who changed what, and when.", "Governance", _A, sensitive=True),
+
+    # --- Tasks (the team view on the Tasks page) ---
+    # Both are ALWAYS limited to the person's own reporting line (the people who report to them, directly or further down, and the
+    # units/regions they manage), even when ticked for a whole role - they never open up every task in the organisation.
+    # Off by default for everyone (administrators already see every task), so nothing changes until someone ticks a box.
+    Capability("tasks.view_team", "See the tasks of the people in my team", "A \"My team\" tab on the Tasks page: the open, overdue and blocked tasks of everyone who reports to them, and a team workload table. View only - they cannot change someone else's task.", "Tasks", _A, menu=TASKS_MENU, manager_scope=True),
+    Capability("tasks.assign_team", "Give tasks to the people in my team", "Create a task and assign it to someone in their own team (that person is notified).", "Tasks", _A, menu=TASKS_MENU, manager_scope=True),
 )
 
 BY_KEY: dict[str, Capability] = {c.key: c for c in CAPABILITIES}

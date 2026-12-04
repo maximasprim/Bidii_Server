@@ -74,3 +74,17 @@ def test_role_permissions_endpoint_has_no_performance_entries(client, db):
     assert r.status_code == 200
     assert "performance" not in r.text.lower() and '"staff"' not in r.text
     assert client.get("/api/admin/performance/me", headers=token_headers(admin)).status_code == 404
+
+
+def test_team_tasks_are_off_with_the_module_off(client, db):
+    """The team view of the Tasks page needs the performance module's reporting lines: with it off, even administrators get nothing from it."""
+    admin = add_user(db, "admin1", "admin")
+    h = token_headers(admin)
+    acc = client.get("/api/admin/tasks/team-access", headers=h).json()
+    assert acc == {"can_view": False, "can_assign": False, "team_size": 0, "members": []}
+    assert client.get("/api/admin/tasks", params={"scope": "team"}, headers=h).status_code == 403
+    assert client.get("/api/admin/tasks/workload/team", headers=h).status_code == 403
+    assert client.get("/api/admin/tasks", params={"scope": "all"}, headers=h).status_code == 200  # everything else as before
+    import sys
+
+    assert "app.models.performance" not in sys.modules and "app.services.performance_permissions" not in sys.modules

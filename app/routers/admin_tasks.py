@@ -4,6 +4,8 @@ Tasks module API (/api/admin/tasks).
 Who sees what:
 - admin: every task in the system (and the team workload view).
 - everyone else: tasks assigned to them or created by them - never anyone else's.
+- a manager who has been given "See the tasks of the people in my team" (Roles & Permissions): additionally, VIEW ONLY, the tasks assigned
+  to the people in their own reporting line (scope "team"); they still cannot change those tasks.
 A task outside that scope returns the same 404 as one that doesn't exist.
 
 Any signed-in staff member can use it (it is not one of the configurable role menus): everyone
@@ -21,6 +23,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models.admin_user import AdminUser
 from app.services.auto_tasks import maybe_run_housekeeping
+from app.services.team_tasks import team_access
 from app.models.career_application import CareerApplication, CareerApplicationStatus
 from app.models.loan_application import LoanApplication, LoanApplicationStatus
 from app.models.product_routing import SUGGESTED_ROLE_FOR_PRODUCT
@@ -78,6 +81,13 @@ def _visible_tasks(db: Session, admin: AdminUser, scope: str):
         return query.filter(Task.assigned_to_id == admin.id)
     if scope == "created":
         return query.filter(Task.created_by_id == admin.id)
+    if scope == "team":
+        access = team_access(db, admin)
+        if not access.can_view:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You don't have permission to see your team's tasks.")
+        if not access.member_ids:
+            return query.filter(False)  # noqa: E712 - no team: nothing, not everything
+        return query.filter(Task.assigned_to_id.in_(access.member_ids))
     if scope == "unassigned":
         if not _is_admin(admin):
             return query.filter(False)  # noqa: E712 - only admins can see/pick up unassigned tasks
@@ -124,6 +134,8 @@ def _to_read(task: Task, names: dict[str, str], admin: AdminUser) -> TaskRead:
         can_edit=is_admin or is_creator,
         can_delete=is_admin or is_creator,
         can_reassign=is_admin,
+        # A task that is only visible because it belongs to someone on your team: look, don't touch.
+        read_only=not (is_admin or is_creator or task.assigned_to_id == admin.id),
     )
 
 
@@ -137,6 +149,28 @@ def _get_visible_task(db: Session, admin: AdminUser, task_id: str) -> Task:
     if task is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found.")
     return task
+
+
+def _get_readable_task(db: Session, admin: AdminUser, task_id: str) -> Task:
+    """A task this person may OPEN: one they may act on (see _get_visible_task), or - view only - one belonging to someone in their team."""
+    task = _visible_tasks(db, admin, "all").filter(Task.id == task_id).first()
+    if task is not None:
+        return task
+    task = db.query(Task).filter(Task.id == task_id).first()
+    if task is not None and task.assigned_to_id:
+        access = team_access(db, admin)
+        if access.can_view and task.assigned_to_id in access.member_ids:
+            return task
+    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found.")
+
+
+def _get_actionable_task(db: Session, admin: AdminUser, task_id: str) -> Task:
+    """For changes: the same rule as before, but a team member's task answers 'view only' instead of pretending it doesn't exist."""
+    try:
+        return _get_visible_task(db, admin, task_id)
+    except HTTPException:
+        _get_readable_task(db, admin, task_id)  # raises the same 404 if it is not theirs to read either
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This task belongs to someone on your team. You can view it, but only they (or an admin) can change it.")
 
 
 def _active_admin(db: Session, admin_id: str) -> AdminUser:
@@ -164,11 +198,11 @@ def _notify(db: Session, recipient_id: str | None, message: str) -> None:
 
 @router.get("", response_model=PaginatedTasks)
 def list_tasks(
-    scope: str = Query("mine", pattern="^(mine|created|all|unassigned)$"),
+    scope: str = Query("mine", pattern="^(mine|created|all|unassigned|team)$"),
     status_filter: str | None = Query(None, alias="status", description="A task status, or 'open' for every unfinished one."),
     priority: str | None = None,
     area: str | None = None,
-    assignee: str | None = Query(None, description="Admins only: a user id to see just that person's tasks."),
+    assignee: str | None = Query(None, description="Admins (and, within the team tab, managers): a user id to see just that person's tasks."),
     overdue: bool = False,
     q: str | None = Query(None, max_length=100),
     page: int = Query(1, ge=1),
@@ -194,7 +228,7 @@ def list_tasks(
         if area not in TASK_AREAS:
             raise HTTPException(status_code=422, detail=f"area must be one of: {', '.join(TASK_AREAS)}")
         query = query.filter(Task.area == area)
-    if assignee and _is_admin(current_admin):
+    if assignee and (_is_admin(current_admin) or scope == "team"):  # in the team tab the query is already limited to the team
         query = query.filter(Task.assigned_to_id == assignee)
     if overdue:
         query = query.filter(Task.due_date.is_not(None), Task.due_date < _today(), Task.status.in_(OPEN_TASK_STATUSES))
@@ -227,7 +261,7 @@ def _loan_scope(db: Session, admin: AdminUser):
 
 @router.get("/summary")
 def tasks_summary(
-    scope: str = Query("mine", pattern="^(mine|created|all|unassigned)$"),
+    scope: str = Query("mine", pattern="^(mine|created|all|unassigned|team)$"),
     db: Session = Depends(get_db),
     current_admin: AdminUser = Depends(get_current_admin),
 ) -> dict:
@@ -287,32 +321,33 @@ def tasks_summary(
     }
 
 
-@router.get("/workload", dependencies=[Depends(require_roles("admin"))])
-def team_workload(db: Session = Depends(get_db)) -> dict:
-    """Admin only: what each active person has on, across tasks and assigned loan applications."""
+def _workload_people(db: Session, users: list[AdminUser], only_ids: set[str] | None = None) -> list[dict]:
+    """What each of `users` has on, across tasks and assigned loan applications (`only_ids`: count just those people's work)."""
     today = _today()
-    users = db.query(AdminUser).filter(AdminUser.is_active.is_(True)).order_by(AdminUser.username.asc()).all()
 
-    task_rows = db.query(Task.assigned_to_id, Task.status, func.count(Task.id)).filter(Task.assigned_to_id.is_not(None)).group_by(Task.assigned_to_id, Task.status).all()
+    def limit(q, column):
+        return q if only_ids is None else q.filter(column.in_(only_ids))
+
+    task_rows = limit(db.query(Task.assigned_to_id, Task.status, func.count(Task.id)).filter(Task.assigned_to_id.is_not(None)), Task.assigned_to_id).group_by(Task.assigned_to_id, Task.status).all()
     per_user: dict[str, dict] = {}
     for uid, st, count in task_rows:
         per_user.setdefault(uid, {})[st] = count
     overdue_rows = (
-        db.query(Task.assigned_to_id, func.count(Task.id))
+        limit(db.query(Task.assigned_to_id, func.count(Task.id)), Task.assigned_to_id)
         .filter(Task.assigned_to_id.is_not(None), Task.status.in_(OPEN_TASK_STATUSES), Task.due_date.is_not(None), Task.due_date < today)
         .group_by(Task.assigned_to_id)
         .all()
     )
     overdue = dict(overdue_rows)
     avg_rows = (
-        db.query(Task.assigned_to_id, func.avg(Task.progress))
+        limit(db.query(Task.assigned_to_id, func.avg(Task.progress)), Task.assigned_to_id)
         .filter(Task.assigned_to_id.is_not(None), Task.status.in_(OPEN_TASK_STATUSES))
         .group_by(Task.assigned_to_id)
         .all()
     )
     avg_progress = {uid: round(v) for uid, v in avg_rows if v is not None}
     loan_rows = (
-        db.query(LoanApplication.assigned_loan_officer_id, func.count(LoanApplication.id))
+        limit(db.query(LoanApplication.assigned_loan_officer_id, func.count(LoanApplication.id)), LoanApplication.assigned_loan_officer_id)
         .filter(LoanApplication.assigned_loan_officer_id.is_not(None), LoanApplication.status.in_(OPEN_LOAN_STATUSES))
         .group_by(LoanApplication.assigned_loan_officer_id)
         .all()
@@ -338,8 +373,33 @@ def team_workload(db: Session = Depends(get_db)) -> dict:
             }
         )
     people.sort(key=lambda p: (-(p["open_tasks"] + p["open_loan_applications"]), p["username"].lower()))
+    return people
+
+
+@router.get("/workload", dependencies=[Depends(require_roles("admin"))])
+def team_workload(db: Session = Depends(get_db)) -> dict:
+    """Admin only: what each active person has on, across tasks and assigned loan applications."""
+    users = db.query(AdminUser).filter(AdminUser.is_active.is_(True)).order_by(AdminUser.username.asc()).all()
+    people = _workload_people(db, users)
     unassigned = db.query(Task).filter(Task.assigned_to_id.is_(None), Task.status.in_(OPEN_TASK_STATUSES)).count()
     return {"people": people, "unassigned_open_tasks": unassigned}
+
+
+@router.get("/team-access")
+def my_team_access(db: Session = Depends(get_db), current_admin: AdminUser = Depends(get_current_admin)) -> dict:
+    """What the signed-in person may do with their team on the Tasks page (the page uses it to show the team tabs; the server still checks every request)."""
+    access = team_access(db, current_admin)
+    return {"can_view": access.can_view, "can_assign": access.can_assign, "team_size": len(access.member_ids), "members": access.members}
+
+
+@router.get("/workload/team")
+def my_team_workload(db: Session = Depends(get_db), current_admin: AdminUser = Depends(get_current_admin)) -> dict:
+    """The workload table for the people in the signed-in manager's own team (same columns as the admin one, just their team)."""
+    access = team_access(db, current_admin)
+    if not access.can_view:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You don't have permission to see your team's tasks.")
+    users = db.query(AdminUser).filter(AdminUser.id.in_(access.member_ids), AdminUser.is_active.is_(True)).order_by(AdminUser.username.asc()).all() if access.member_ids else []
+    return {"people": _workload_people(db, users, set(access.member_ids)), "unassigned_open_tasks": None}
 
 
 @router.get("/assignments")
@@ -386,9 +446,14 @@ def create_task(payload: TaskCreate, db: Session = Depends(get_db), current_admi
         if assignee_id:
             _active_admin(db, assignee_id)
     else:
-        if payload.assigned_to_id not in (None, current_admin.id):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only create tasks for yourself.")
         assignee_id = current_admin.id
+        if payload.assigned_to_id not in (None, current_admin.id):
+            # Only someone given "Give tasks to the people in my team" may do this, and only for their own team.
+            access = team_access(db, current_admin)
+            if not (access.can_assign and payload.assigned_to_id in access.member_ids):
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only create tasks for yourself.")
+            _active_admin(db, payload.assigned_to_id)
+            assignee_id = payload.assigned_to_id
 
     task = Task(
         title=payload.title,
@@ -411,7 +476,7 @@ def create_task(payload: TaskCreate, db: Session = Depends(get_db), current_admi
 
 @router.get("/{task_id}", response_model=TaskDetail)
 def get_task(task_id: str, db: Session = Depends(get_db), current_admin: AdminUser = Depends(get_current_admin)) -> TaskDetail:
-    task = _get_visible_task(db, current_admin, task_id)
+    task = _get_readable_task(db, current_admin, task_id)
     updates = db.query(TaskUpdate).filter(TaskUpdate.task_id == task.id).order_by(TaskUpdate.created_at.desc()).all()
     names = _names(db, {u.author_id for u in updates if u.author_id})
     base = _reads(db, [task], current_admin)[0]
@@ -438,7 +503,7 @@ _CONTENT_FIELDS = ("title", "description", "priority", "area", "due_date", "rela
 
 @router.patch("/{task_id}", response_model=TaskDetail)
 def update_task(task_id: str, payload: TaskPatch, db: Session = Depends(get_db), current_admin: AdminUser = Depends(get_current_admin)) -> TaskDetail:
-    task = _get_visible_task(db, current_admin, task_id)
+    task = _get_actionable_task(db, current_admin, task_id)
     sent = payload.model_fields_set
     is_admin = _is_admin(current_admin)
     can_edit_content = is_admin or task.created_by_id == current_admin.id
@@ -512,7 +577,7 @@ def update_task(task_id: str, payload: TaskPatch, db: Session = Depends(get_db),
 
 @router.delete("/{task_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_task(task_id: str, db: Session = Depends(get_db), current_admin: AdminUser = Depends(get_current_admin)) -> None:
-    task = _get_visible_task(db, current_admin, task_id)
+    task = _get_actionable_task(db, current_admin, task_id)
     if not (_is_admin(current_admin) or task.created_by_id == current_admin.id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the person who created this task, or an admin, can delete it.")
     db.query(TaskUpdate).filter(TaskUpdate.task_id == task.id).delete(synchronize_session=False)
