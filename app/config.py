@@ -45,7 +45,8 @@ class Settings(BaseSettings):
     admin_password: str = "changeme123"
     jwt_secret: str = "dev-secret-change-in-production"
     jwt_algorithm: str = "HS256"
-    jwt_expiry_minutes: int = 480  # 8 hour admin session
+    jwt_expiry_minutes: int = 480   # how long a login token lasts; while someone is active it is renewed (see /api/admin/refresh)
+    jwt_max_session_minutes: int = 720  # however active, a session can never be renewed past this long after the password was typed
 
     # --- AI ATS Evaluation / AI Job Generation ---------------------------
     # All optional. Weighted scoring (the original ATS) works with none of
@@ -129,7 +130,7 @@ class Settings(BaseSettings):
     smtp_loans_password: str | None = None
     smtp_loans_use_tls: bool | None = None
     smtp_loans_from_email: str | None = None
-    smtp_loans_from_name: str = "Bidii Credit Loans"
+    smtp_loans_from_name: str = "Bidii Credit"
 
     # --- Staff Performance module (see PERFORMANCE_MODULE.md) -------------
     # Master rollback switch. False (the default) means the module does not

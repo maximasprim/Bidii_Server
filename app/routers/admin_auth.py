@@ -4,6 +4,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
+from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -18,7 +19,7 @@ from app.schemas.auth import (
     MessageResponse,
     ResetPasswordRequest,
 )
-from app.services.auth import create_access_token, hash_password, verify_password
+from app.services.auth import _bearer_scheme, create_access_token, decode_payload, get_current_admin, hash_password, verify_password
 from app.services.email_sender import EmailError, is_email_configured, send_email
 from app.services.performance_ratelimit import SlidingWindowLimiter
 
@@ -51,6 +52,26 @@ def admin_login(payload: AdminLoginRequest, db: Session = Depends(get_db)) -> Ad
 
     token = create_access_token(subject=user.id, role=user.role)
     return AdminLoginResponse(access_token=token, expires_in_minutes=settings.jwt_expiry_minutes, role=user.role)
+
+
+@router.post("/refresh", response_model=AdminLoginResponse)
+def admin_refresh(
+    current_admin: AdminUser = Depends(get_current_admin),
+    credentials: HTTPAuthorizationCredentials = Depends(_bearer_scheme),
+) -> AdminLoginResponse:
+    """
+    Swap a still-valid token for a fresh one, so someone who is working is never signed out mid-task while someone who walks away is
+    (the dashboard only calls this while the person is active). The user is re-checked from the database by get_current_admin, so a
+    deactivated login cannot renew, and the role in the new token is the current one. A session can never be renewed more than
+    JWT_MAX_SESSION_MINUTES after the password was typed.
+    """
+    claims = decode_payload(credentials.credentials)
+    now = datetime.now(timezone.utc)
+    started = datetime.fromtimestamp(claims.get("auth", now.timestamp()), tz=timezone.utc)
+    if now - started > timedelta(minutes=settings.jwt_max_session_minutes):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session expired. Log in again.")
+    token = create_access_token(subject=current_admin.id, role=current_admin.role, auth_time=started)
+    return AdminLoginResponse(access_token=token, expires_in_minutes=settings.jwt_expiry_minutes, role=current_admin.role)
 
 
 # ---------------------------------------------------------------------------

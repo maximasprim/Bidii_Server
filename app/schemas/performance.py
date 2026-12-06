@@ -4,6 +4,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 RoleKind = Literal["sales", "appraisal", "hybrid"]
+AppraisalCadence = Literal["quarter", "half", "year"]  # how often a job is appraised
 StaffStatus = Literal["active", "probation", "pip", "exited"]
 UnitKind = Literal["branch", "team", "head_office"]
 ActionType = Literal[
@@ -90,6 +91,7 @@ class PerformanceRoleCreate(BaseModel):
     kind: RoleKind = "appraisal"
     config_overrides: dict[str, Any] | None = None
     default_access_role: str | None = Field(default=None, max_length=20)
+    appraisal_cadence: AppraisalCadence | None = None
 
 
 class PerformanceRoleUpdate(BaseModel):
@@ -101,6 +103,7 @@ class PerformanceRoleUpdate(BaseModel):
     config_overrides: dict[str, Any] | None = None
     clear_config_overrides: bool = False
     default_access_role: str | None = Field(default=None, max_length=20)  # send null to clear it
+    appraisal_cadence: AppraisalCadence | None = None  # send null to go back to every quarter
 
 
 class PerformanceRoleRead(BaseModel):
@@ -117,6 +120,7 @@ class PerformanceRoleRead(BaseModel):
     config_overrides: dict[str, Any] | None = None
     default_access_role: str | None = None
     default_access_role_label: str | None = None
+    appraisal_cadence: str | None = None  # "quarter" | "half" | "year"; null = every quarter
     staff_count: int = 0
     # Highest saved JD version (None until a JD exists) and whether its KPI weights total 100,
     # i.e. whether this role can be used for scoring yet.

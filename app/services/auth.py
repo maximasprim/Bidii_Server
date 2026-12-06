@@ -28,7 +28,7 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
 #     expire = datetime.now(timezone.utc) + timedelta(minutes=settings.jwt_expiry_minutes)
 #     payload = {"sub": subject, "exp": expire}
 #     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
-def create_access_token(subject: str, role: str | None = None) -> str:
+def create_access_token(subject: str, role: str | None = None, auth_time: datetime | None = None) -> str:
     """
     role is embedded in the signed payload purely so the frontend can read
     "who am I" (e.g. to decide whether to show internal loan-tier figures)
@@ -38,8 +38,10 @@ def create_access_token(subject: str, role: str | None = None) -> str:
     check still re-reads the role from the DB (see require_roles below),
     never trusting this claim on its own.
     """
-    expire = datetime.now(timezone.utc) + timedelta(minutes=settings.jwt_expiry_minutes)
-    payload: dict = {"sub": subject, "exp": expire}
+    now = datetime.now(timezone.utc)
+    expire = now + timedelta(minutes=settings.jwt_expiry_minutes)
+    # iat = when this token was issued; auth = when the password was typed (kept across renewals, so a session can't be extended forever).
+    payload: dict = {"sub": subject, "exp": expire, "iat": now, "auth": int((auth_time or now).timestamp())}
     if role is not None:
         payload["role"] = role
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
@@ -53,6 +55,16 @@ def decode_access_token(token: str) -> str:
         if not subject:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token.")
         return subject
+    except jwt.ExpiredSignatureError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session expired. Log in again.") from exc
+    except jwt.InvalidTokenError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid authentication token.") from exc
+
+
+def decode_payload(token: str) -> dict:
+    """The verified claims of a token (signature and expiry checked), or 401."""
+    try:
+        return jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
     except jwt.ExpiredSignatureError as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session expired. Log in again.") from exc
     except jwt.InvalidTokenError as exc:

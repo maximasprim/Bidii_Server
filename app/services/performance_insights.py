@@ -91,17 +91,58 @@ def _actions_by_profile(db: Session, ids: list[str]) -> dict[str, list[Performan
     return out
 
 
-def _overdue_days(db: Session, ids: list[str], today: date, limit_days: int) -> dict[str, int]:
-    """Days past due for the last COMPLETED quarter's appraisal (due the limit after quarter end), for people who have none finalised."""
+def _last_completed_period(today: date, cadence: str) -> Period:
+    """The most recent appraisal period that has fully ended: last quarter (the default, as it always was), last half-year or last year."""
+    if cadence == "year":
+        return parse_period(str(today.year - 1))
+    if cadence == "half":
+        return parse_period(f"{today.year}-H1" if today.month > 6 else f"{today.year - 1}-H2")
     q = (today.month - 1) // 3
     y = today.year if q else today.year - 1
-    q = q or 4
-    qkey = f"{y}-Q{q}"
-    qend = parse_period(qkey).end
-    done = {pid for (pid,) in db.query(Appraisal.profile_id).filter(Appraisal.profile_id.in_(ids), Appraisal.period_key.in_([qkey, str(y)]), Appraisal.status == "finalised")}
-    due = qend + timedelta(days=limit_days)
-    late = (today - due).days
-    return {pid: late for pid in ids if pid not in done and late > 0}
+    return parse_period(f"{y}-Q{q or 4}")
+
+
+def overdue_periods(db: Session, ids: list[str], today: date, limit_days: int) -> dict[str, tuple[int, Period]]:
+    """
+    For people who are behind with their appraisal: profile id -> (days past due, the period it is for).
+    What is expected depends on the job role's appraisal cadence: the last completed quarter (default), half-year or year, due `limit_days`
+    after that period ends. A finalised appraisal for the period, or for the whole year containing it, counts as done.
+    """
+    if not ids:
+        return {}
+    from app.models.performance import PerformanceRole
+
+    cadence_of = dict(
+        db.query(StaffProfile.id, PerformanceRole.appraisal_cadence)
+        .join(PerformanceRole, PerformanceRole.id == StaffProfile.performance_role_id)
+        .filter(StaffProfile.id.in_(ids))
+        .all()
+    )
+    groups: dict[str, list[str]] = defaultdict(list)
+    for pid in ids:
+        cadence = cadence_of.get(pid)
+        groups["half" if cadence == "half" else "year" if cadence == "year" else "quarter"].append(pid)
+
+    out: dict[str, tuple[int, Period]] = {}
+    for cadence, members in groups.items():
+        period = _last_completed_period(today, cadence)
+        late = (today - (period.end + timedelta(days=limit_days))).days
+        if late <= 0:
+            continue
+        year = str(period.start.year)
+        done = {
+            pid
+            for (pid,) in db.query(Appraisal.profile_id).filter(
+                Appraisal.profile_id.in_(members), Appraisal.period_key.in_([period.key, year]), Appraisal.status == "finalised"
+            )
+        }
+        out.update({pid: (late, period) for pid in members if pid not in done})
+    return out
+
+
+def _overdue_days(db: Session, ids: list[str], today: date, limit_days: int) -> dict[str, int]:
+    """Days past due for each person's expected appraisal (see overdue_periods), for people who have none finalised."""
+    return {pid: days for pid, (days, _period) in overdue_periods(db, ids, today, limit_days).items()}
 
 
 def build_facts(ctx: pr.Ctx, person: dict[str, Any], actions: list[PerformanceAction], overdue: int | None) -> rules.Facts:

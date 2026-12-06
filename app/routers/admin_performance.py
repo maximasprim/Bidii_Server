@@ -493,6 +493,7 @@ def create_role(payload: PerformanceRoleCreate, db: Session = Depends(get_db), c
     role = PerformanceRole(
         key=key, name=payload.name.strip(), description=payload.description, department=payload.department,
         kind=payload.kind, config_overrides=payload.config_overrides or None, default_access_role=payload.default_access_role or None,
+        appraisal_cadence=payload.appraisal_cadence,
     )
     db.add(role)
     db.commit()

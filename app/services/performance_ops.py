@@ -65,12 +65,18 @@ def due_items(db: Session, today: date) -> dict[str, list[dict[str, str]]]:
 
     # 3. overdue appraisals: tell the person and their manager
     limit = int(cfg.get("appraisal_window_days", 30))
-    late = ins._overdue_days(db, list(people), today, limit)  # noqa: SLF001
+    late = ins.overdue_periods(db, list(people), today, limit)
     by_mgr: Counter[str] = Counter()
-    for pid in late:
+    for pid, (_days, period) in late.items():
         p = people[pid]
         if p.admin_user_id:
-            out[p.admin_user_id].append({"message": "Your appraisal for last quarter is overdue.", "link": "/admin/performance/appraisals"})
+            # Quarterly staff keep the wording they always had; half-yearly and yearly staff are told which period.
+            message = (
+                "Your appraisal for last quarter is overdue." if period.kind == "quarter"
+                else f"Your annual appraisal for {period.start.year} is overdue." if period.kind == "year"
+                else f"Your appraisal for {period.label} is overdue."
+            )
+            out[p.admin_user_id].append({"message": message, "link": "/admin/performance/appraisals"})
         if p.manager_id:
             by_mgr[p.manager_id] += 1
     for mgr, n in by_mgr.items():

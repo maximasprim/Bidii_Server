@@ -58,6 +58,9 @@ class PerformanceRole(Base):
     # Optional: the dashboard ("access") role a NEW login for this job starts with, e.g. Customer Service Officer -> customer_service.
     # Only a suggestion used when a login is created; changing it never changes anyone's existing access. Never "admin".
     default_access_role: Mapped[str | None] = mapped_column(String(20), nullable=True, default=None)
+    # How often people in this job are appraised: "quarter" | "half" | "year". Empty means every quarter (as it always was). It decides which
+    # appraisal period is expected of them and so when one counts as overdue - it does not stop anyone starting an appraisal for another period.
+    appraisal_cadence: Mapped[str | None] = mapped_column(String(10), nullable=True, default=None)
     # Optional per-role override of the org-wide settings (any valid subset).
     config_overrides: Mapped[dict | None] = mapped_column(JSON, nullable=True, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

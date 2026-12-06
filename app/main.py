@@ -225,6 +225,9 @@ def _migrate_schema() -> None:
         pr_columns = {c["name"] for c in inspector.get_columns("performance_roles")}
         if "default_access_role" not in pr_columns:
             statements.append("ALTER TABLE performance_roles ADD COLUMN default_access_role VARCHAR(20)")
+            # Job role -> how often it is appraised (nullable = every quarter, so existing rows behave exactly as before).
+        if "appraisal_cadence" not in pr_columns:
+            statements.append("ALTER TABLE performance_roles ADD COLUMN appraisal_cadence VARCHAR(10)")
 
     if not statements:
         return
