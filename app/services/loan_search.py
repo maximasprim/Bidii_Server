@@ -78,3 +78,24 @@ def apply_branch_filter(query, branch_id: str | None):
     if branch_id == "none":
         return query.filter(LoanApplication.assigned_branch_id.is_(None))
     return query.filter(LoanApplication.assigned_branch_id == branch_id)
+
+
+def apply_assignee_filter(db, query, assignee_id: str | None):
+    """Narrows a LoanApplication query to one person's work. Only ever narrows (role scoping is applied separately).
+    - "none": applications with no officer/agent assigned.
+    - an agent / loan officer: the applications assigned to them.
+    - a branch office admin: the applications in the branches they manage (that is how their work is routed to them).
+    - anyone else (or an unknown id): nothing."""
+    from app.models.admin_user import AdminUser
+    from app.models.loan_application import LoanApplication
+
+    if not assignee_id:
+        return query
+    if assignee_id == "none":
+        return query.filter(LoanApplication.assigned_loan_officer_id.is_(None))
+    person = db.query(AdminUser).filter(AdminUser.id == assignee_id).first()
+    if person is None:
+        return query.filter(False)  # noqa: E712
+    if person.role == "branch_office_admin":
+        return query.filter(LoanApplication.assigned_branch_id.in_(person.managed_branch_ids or []))
+    return query.filter(LoanApplication.assigned_loan_officer_id == assignee_id)

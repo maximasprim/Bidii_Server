@@ -49,7 +49,7 @@ from app.schemas.loan_application_note import LoanApplicationNoteCreate, LoanApp
 from app.services.auth import get_current_admin, hash_password, require_roles
 from app.services.internal_notifications import notify_branch_of_rerouted_application, notify_officer_of_manual_assignment
 from app.services.auto_tasks import drop_tasks_for, sync_career_application, sync_contact_message, sync_loan_application
-from app.services.loan_search import apply_branch_filter, apply_loan_search
+from app.services.loan_search import apply_assignee_filter, apply_branch_filter, apply_loan_search
 from app.services.loan_application_presenter import to_loan_application_list_items, to_loan_application_read
 from app.services.notifications import maybe_auto_notify
 from app.services import access_roles, audit_trail
@@ -264,6 +264,7 @@ def list_loan_applications(
     status_filter: str | None = Query(None, alias="status"),
     product_slug: str | None = None,
     branch_id: str | None = Query(None, description='Only this branch\'s applications; "none" = no branch assigned.'),
+    assignee_id: str | None = Query(None, description='Only this person\'s applications: an agent/officer (assigned to them) or a branch office admin (their branches); "none" = no officer assigned.'),
     sort: Literal["newest", "oldest", "branch", "amount_high", "amount_low", "name", "product", "status"] = Query(
         "newest",
         description="newest/oldest by date; branch = grouped by branch A-Z; amount_high/amount_low; name = applicant A-Z; "
@@ -306,6 +307,7 @@ def list_loan_applications(
         query = query.filter(LoanApplication.product_slug == product_slug)
     query = apply_loan_search(query, q)
     query = apply_branch_filter(query, branch_id)
+    query = apply_assignee_filter(db, query, assignee_id)
     total = query.count()
     newest_first = (LoanApplication.created_at.desc(), LoanApplication.id)  # tie-breaker keeps paging stable
     if sort == "branch":
@@ -630,7 +632,13 @@ def list_branch_loan_officers(
         # filters per row by officer.branch_id).
         query = query.filter(AdminUser.branch_id == branch_id) if branch_id else query.filter(AdminUser.branch_id.in_(managed))
     officers = query.order_by(AdminUser.role.asc(), AdminUser.username.asc()).all()
-    return [AdminUserRead.model_validate(o) for o in officers]
+    full_names = _profile_full_names(db)
+    result = []
+    for o in officers:
+        item = AdminUserRead.model_validate(o)
+        item.full_name = full_names.get(o.id)
+        result.append(item)
+    return result
 
 
 @router.get(
@@ -900,6 +908,20 @@ def _resolve_new_user_role(db: Session, payload: AdminUserCreate) -> tuple[str, 
     return role, job_role_id
 
 
+def _profile_full_names(db: Session) -> dict[str, str]:
+    """admin user id -> full name from their staff profile (only people who have one). Never raises: names are a nicety."""
+    names: dict[str, str] = {}
+    try:
+        from app.models.performance import StaffProfile
+
+        for uid, full in db.query(StaffProfile.admin_user_id, StaffProfile.full_name).filter(StaffProfile.admin_user_id.isnot(None)).all():
+            if full and full.strip():
+                names[uid] = full.strip()
+    except Exception:
+        return {}
+    return names
+
+
 @router.get("/users", response_model=AdminUserListResponse, dependencies=[Depends(require_roles("admin"))])
 def list_admin_users(db: Session = Depends(get_db)) -> AdminUserListResponse:
     users = db.query(AdminUser).order_by(AdminUser.created_at.asc()).all()
@@ -916,15 +938,7 @@ def list_admin_users(db: Session = Depends(get_db)) -> AdminUserListResponse:
             .all()
         )
         job_by_user = {uid: (name, suggested) for uid, name, suggested in rows}
-    full_names: dict[str, str] = {}
-    try:
-        from app.models.performance import StaffProfile
-
-        for uid, full in db.query(StaffProfile.admin_user_id, StaffProfile.full_name).filter(StaffProfile.admin_user_id.isnot(None)).all():
-            if full and full.strip():
-                full_names[uid] = full.strip()
-    except Exception:  # the list must still load without it
-        full_names = {}
+    full_names = _profile_full_names(db)
     items = []
     for u in users:
         item = AdminUserRead.model_validate(u)
