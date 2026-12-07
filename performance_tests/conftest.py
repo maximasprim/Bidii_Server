@@ -134,4 +134,8 @@ def _fresh_rate_limits():
         from app.services.performance_ratelimit import limiter
 
         limiter.reset()
+    from app.services.public_ratelimit import limiter as abuse_limiter
+
+    abuse_limiter.reset()
     yield
+  

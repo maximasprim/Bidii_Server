@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import FileResponse
 from sqlalchemy import case, func, or_
 from sqlalchemy.orm import Session
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from app.config import get_settings
 from app.database import get_db
 from app.models.admin_user import AdminUser
@@ -52,7 +52,7 @@ from app.services.auto_tasks import drop_tasks_for, sync_career_application, syn
 from app.services.loan_search import apply_branch_filter, apply_loan_search
 from app.services.loan_application_presenter import to_loan_application_list_items, to_loan_application_read
 from app.services.notifications import maybe_auto_notify
-from app.services import access_roles
+from app.services import access_roles, audit_trail
 from app.services.role_permissions import get_effective_menus_for_role, require_any_menu, require_menu_access
 from app.services.storage import supabase, BUCKET
 
@@ -744,6 +744,66 @@ def delete_career_application(application_id: str, db: Session = Depends(get_db)
     logger.info("Admin deleted career application %s and its dependent records", application_id)
 
 
+@router.delete(
+    "/loan-applications/{application_id}",
+    dependencies=[Depends(require_roles("admin"))],
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def delete_loan_application(
+    application_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_admin: AdminUser = Depends(get_current_admin),
+) -> None:
+    """
+    Permanently removes a loan application (administrators only), for test or spam submissions and records that must not be kept.
+    Also removes what hangs off it: its notes, the in-app notifications about it, and the automatic tasks that follow it.
+    The Audit Trail keeps a line saying who deleted whose application (name and product, never the contents).
+    """
+    record = db.query(LoanApplication).filter(LoanApplication.id == application_id).first()
+    if record is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Loan application not found.")
+    who = f"{record.full_name} ({getattr(record, 'product_name', '') or 'loan application'})"
+
+    db.query(LoanApplicationNote).filter(LoanApplicationNote.loan_application_id == application_id).delete(synchronize_session=False)
+    db.query(InternalNotification).filter(InternalNotification.related_loan_application_id == application_id).delete(synchronize_session=False)
+    db.delete(record)
+    db.commit()
+
+    from app.services.auto_tasks import LOAN_ASSIGN, LOAN_CONTACT, drop_tasks_for
+
+    drop_tasks_for(db, LOAN_CONTACT, application_id)
+    drop_tasks_for(db, LOAN_ASSIGN, application_id)
+    audit_trail.log_event(db, request, action="delete", area="loan-applications", actor=current_admin, entity_id=application_id,
+                          summary=f"Permanently deleted loan application: {who}", status_code=204)
+
+
+@router.delete(
+    "/contacts/{message_id}",
+    dependencies=[Depends(require_roles("admin"))],
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def delete_contact_message(
+    message_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_admin: AdminUser = Depends(get_current_admin),
+) -> None:
+    """Permanently removes a contact message (administrators only) and the automatic "reply" task that follows it."""
+    record = db.query(ContactMessage).filter(ContactMessage.id == message_id).first()
+    if record is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Contact message not found.")
+    who = f"{record.name} <{record.email}>"
+    db.delete(record)
+    db.commit()
+
+    from app.services.auto_tasks import CONTACT_REPLY, drop_tasks_for
+
+    drop_tasks_for(db, CONTACT_REPLY, message_id)
+    audit_trail.log_event(db, request, action="delete", area="contacts", actor=current_admin, entity_id=message_id,
+                          summary=f"Permanently deleted contact message from {who}", status_code=204)
+
+
 # @router.get("/career-applications/{application_id}/cv")
 # def download_career_application_cv(application_id: str, db: Session = Depends(get_db)) -> FileResponse:
 #     record = db.query(CareerApplication).filter(CareerApplication.id == application_id).first()
@@ -856,9 +916,19 @@ def list_admin_users(db: Session = Depends(get_db)) -> AdminUserListResponse:
             .all()
         )
         job_by_user = {uid: (name, suggested) for uid, name, suggested in rows}
+    full_names: dict[str, str] = {}
+    try:
+        from app.models.performance import StaffProfile
+
+        for uid, full in db.query(StaffProfile.admin_user_id, StaffProfile.full_name).filter(StaffProfile.admin_user_id.isnot(None)).all():
+            if full and full.strip():
+                full_names[uid] = full.strip()
+    except Exception:  # the list must still load without it
+        full_names = {}
     items = []
     for u in users:
         item = AdminUserRead.model_validate(u)
+        item.full_name = full_names.get(u.id)
         item.role_label = labels.get(u.role, u.role)
         job = job_by_user.get(u.id)
         if job is not None:
@@ -877,6 +947,7 @@ def list_admin_users(db: Session = Depends(get_db)) -> AdminUserListResponse:
 )
 def create_admin_user(
     payload: AdminUserCreate,
+    request: Request,
     db: Session = Depends(get_db),
     current_admin: AdminUser = Depends(get_current_admin),
 ) -> AdminUserCreateResponse:
@@ -922,6 +993,9 @@ def create_admin_user(
     logger.info(
         "Admin user %r created a new %s account: %r", current_admin.username, user.role, user.username
     )
+    audit_trail.log_event(db, request, action="create", area="users", actor=current_admin, entity_id=user.id,
+                          summary=f"Created login {user.username!r} with role {user.role}", status_code=201,
+                          details={"username": user.username, "role": user.role})
 
     return AdminUserCreateResponse(data=AdminUserRead.model_validate(user))
 
@@ -1099,6 +1173,7 @@ def _guard_deactivation(user: AdminUser, current_admin: AdminUser, db: Session, 
 def update_admin_user(
     user_id: str,
     payload: AdminUserUpdate,
+    request: Request,
     db: Session = Depends(get_db),
     current_admin: AdminUser = Depends(get_current_admin),
 ) -> AdminUserUpdateResponse:
@@ -1111,6 +1186,8 @@ def update_admin_user(
     user = db.query(AdminUser).filter(AdminUser.id == user_id).first()
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Admin user not found.")
+
+    before = {"username": user.username, "role": user.role, "is_active": user.is_active, "email": user.email, "branch_id": user.branch_id}
 
     if payload.username is not None and payload.username != user.username:
         existing = db.query(AdminUser).filter(AdminUser.username == payload.username).first()
@@ -1162,5 +1239,15 @@ def update_admin_user(
             db.rollback()
 
     logger.info("Admin user %r updated account %r", current_admin.username, user.username)
+
+    after = {"username": user.username, "role": user.role, "is_active": user.is_active, "email": user.email, "branch_id": user.branch_id}
+    changes = {k: [before[k], after[k]] for k in after if before[k] != after[k]}
+    if payload.password is not None:
+        changes["password"] = "changed"  # never the password itself
+    pieces = [f"{k}: {v[0]} -> {v[1]}" for k, v in changes.items() if isinstance(v, list) and k != "email"]
+    pieces += [k for k, v in changes.items() if not isinstance(v, list)] + (["email"] if "email" in changes else [])
+    audit_trail.log_event(db, request, action="update", area="users", actor=current_admin, entity_id=user.id,
+                          summary=f"Changed login {user.username!r}" + (f" ({'; '.join(pieces)})" if pieces else " (no changes)"),
+                          details={"changes": {k: ("<changed>" if k == "email" else v) for k, v in changes.items()}})
 
     return AdminUserUpdateResponse(data=AdminUserRead.model_validate(user))

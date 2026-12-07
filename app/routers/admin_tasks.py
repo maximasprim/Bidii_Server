@@ -33,6 +33,7 @@ from app.schemas.task import (
     TaskCreate,
     TaskCreateResponse,
     TaskDetail,
+    TaskLoanNote,
     TaskPatch,
     TaskRead,
     TaskUpdateRead,
@@ -102,7 +103,18 @@ def _names(db: Session, ids: set[str]) -> dict[str, str]:
     ids = {i for i in ids if i}
     if not ids:
         return {}
-    return {u.id: u.username for u in db.query(AdminUser.id, AdminUser.username).filter(AdminUser.id.in_(ids)).all()}
+    names = {u.id: u.username for u in db.query(AdminUser.id, AdminUser.username).filter(AdminUser.id.in_(ids)).all()}
+    # Show the person's real name when their staff profile has one; otherwise fall back to the username (as before).
+    try:
+        from app.models.performance import StaffProfile
+
+        rows = db.query(StaffProfile.admin_user_id, StaffProfile.full_name).filter(StaffProfile.admin_user_id.in_(ids)).all()
+        for admin_id, full_name in rows:
+            if full_name and full_name.strip():
+                names[admin_id] = full_name.strip()
+    except Exception:  # never let a name lookup break the tasks page
+        logger.exception("Couldn't look up staff names for tasks")
+    return names
 
 
 def _is_overdue(task: Task) -> bool:
@@ -354,6 +366,7 @@ def _workload_people(db: Session, users: list[AdminUser], only_ids: set[str] | N
     )
     open_loans = dict(loan_rows)
 
+    full_names = {uid: n for uid, n in _names(db, {u.id for u in users}).items()}
     people = []
     for u in users:
         counts = per_user.get(u.id, {})
@@ -362,6 +375,7 @@ def _workload_people(db: Session, users: list[AdminUser], only_ids: set[str] | N
             {
                 "user_id": u.id,
                 "username": u.username,
+                "full_name": full_names.get(u.id) if full_names.get(u.id) != u.username else None,
                 "role": u.role,
                 "open_tasks": open_tasks,
                 "in_progress": counts.get("in_progress", 0),
@@ -474,6 +488,34 @@ def create_task(payload: TaskCreate, db: Session = Depends(get_db), current_admi
     return TaskCreateResponse(data=_reads(db, [task], current_admin)[0])
 
 
+def _loan_notes_for(db: Session, task: Task, admin: AdminUser) -> list[TaskLoanNote]:
+    """Internal notes of the loan application behind a loan task, newest first. Only for people who may see that application's notes."""
+    if task.source_type not in ("loan_contact", "loan_assign") or not task.source_id:
+        return []
+    try:
+        from app.models.loan_application_note import LoanApplicationNote
+        from app.routers.admin import _assert_can_touch_application
+
+        loan = db.query(LoanApplication).filter(LoanApplication.id == task.source_id).first()
+        if loan is None:
+            return []
+        try:
+            _assert_can_touch_application(loan, admin)
+        except HTTPException:
+            return []
+        rows = (
+            db.query(LoanApplicationNote)
+            .filter(LoanApplicationNote.loan_application_id == loan.id)
+            .order_by(LoanApplicationNote.created_at.desc())
+            .limit(50)
+            .all()
+        )
+        return [TaskLoanNote(id=n.id, body=n.body, author_name=n.author_name, created_at=n.created_at) for n in rows]
+    except Exception:
+        logger.exception("Couldn't load loan notes for task %s", task.id)
+        return []
+
+
 @router.get("/{task_id}", response_model=TaskDetail)
 def get_task(task_id: str, db: Session = Depends(get_db), current_admin: AdminUser = Depends(get_current_admin)) -> TaskDetail:
     task = _get_readable_task(db, current_admin, task_id)
@@ -482,6 +524,7 @@ def get_task(task_id: str, db: Session = Depends(get_db), current_admin: AdminUs
     base = _reads(db, [task], current_admin)[0]
     return TaskDetail(
         **base.model_dump(),
+        loan_notes=_loan_notes_for(db, task, current_admin),
         updates=[
             TaskUpdateRead(
                 id=u.id,

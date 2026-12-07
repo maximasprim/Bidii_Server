@@ -41,6 +41,7 @@ MENU_REGISTRY: list[tuple[str, str]] = [
     ("/admin/loan-routing", "Loan Routing"),
     ("/admin/tasks", "Tasks"),
     ("/admin/training", "Training & Orientation"),
+    ("/admin/audit-trail", "Audit Trail"),
 ]
 MENU_PATHS: set[str] = {path for path, _label in MENU_REGISTRY}
 

@@ -17,6 +17,7 @@ from app.routers import (
     admin_ats_config,
     admin_ats_screening,
     admin_ats_vetting,
+    admin_audit_trail,
     admin_auth,
     admin_branches,
     admin_jobs,
@@ -45,6 +46,10 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 logger = logging.getLogger("bidii.startup")
 settings = get_settings()
 
+from app.services.startup_checks import check_secrets, is_production  # noqa: E402
+
+check_secrets(settings)
+
 # Creates tables if they don't exist yet. Fine for a SQLite-backed project
 # like this one; swap for Alembic migrations if you move to Postgres/MySQL
 # and need versioned schema changes in production.
@@ -55,6 +60,7 @@ if settings.performance_module_enabled:
     importlib.import_module("app.models.performance")
 
 importlib.import_module("app.models.app_migration")  # registers the one-time-steps table so create_all builds it
+importlib.import_module("app.models.admin_audit_log")  # registers the audit trail table so create_all builds it
 importlib.import_module("app.models.access_role")  # registers the custom dashboard roles table so create_all builds it
 
 Base.metadata.create_all(bind=engine)
@@ -515,11 +521,36 @@ def _bootstrap_performance() -> None:
 if settings.performance_module_enabled:
     _bootstrap_performance()
 
+# The interactive API documentation (/docs, /redoc, /openapi.json) lists every route; it stays on in development and is off in production.
+_docs_kwargs = {"docs_url": None, "redoc_url": None, "openapi_url": None} if is_production(settings) else {}
+
 app = FastAPI(
     title=settings.app_name,
     description="Backend API for the Bidii Credit website (contact, loan applications, careers).",
     version="0.1.0",
+    **_docs_kwargs,
 )
+
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+}
+if is_production(settings):
+    SECURITY_HEADERS["Strict-Transport-Security"] = "max-age=15552000"
+
+
+from app.services import audit_trail  # noqa: E402
+
+audit_trail.install(app)
+
+
+@app.middleware("http")
+async def add_security_headers(request, call_next):
+    response = await call_next(request)
+    for name, value in SECURITY_HEADERS.items():
+        response.headers.setdefault(name, value)
+    return response
 
 # Compress responses over 1 KB (big JSON lists shrink to a fraction of their size).
 # Added before CORS so CORS stays the outermost layer and still decorates every response.
@@ -600,6 +631,7 @@ app.include_router(admin_branches.router)
 app.include_router(admin_product_routing.router)
 app.include_router(admin_tasks.router)
 app.include_router(admin_training.router)
+app.include_router(admin_audit_trail.router)
 
 if settings.performance_module_enabled:
     from app.routers import (

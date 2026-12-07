@@ -12,6 +12,7 @@ from app.schemas.loan_application import (
     LoanApplicationCreateResponse,
 )
 from app.services.branch_assignment import COVERED_COUNTIES, assign_branch
+from app.services.public_ratelimit import public_form_limit
 from app.services.auto_tasks import sync_loan_application
 from app.services.internal_notifications import notify_branch_of_new_application
 from app.services.loan_application_duplicate_check import find_pending_duplicate
@@ -46,7 +47,7 @@ def _get_active_tier(db: Session, product_slug: str, tier_id: str) -> LoanTier:
     return tier
 
 
-@router.post("", response_model=LoanApplicationCreateResponse, status_code=status.HTTP_201_CREATED)
+@router.post("", response_model=LoanApplicationCreateResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(public_form_limit("loan", 40))])
 def submit_loan_application(
     payload: LoanApplicationCreate, db: Session = Depends(get_db)
 ) -> LoanApplicationCreateResponse:

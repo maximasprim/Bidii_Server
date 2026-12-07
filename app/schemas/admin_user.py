@@ -73,6 +73,7 @@ class AdminUserRead(BaseModel):
     job_role_name: str | None = None
     suggested_role: str | None = None
     suggested_role_label: str | None = None
+    full_name: str | None = None  # from the person's staff profile, when they have one (user list only)
 
 
 class AdminUserCreateResponse(BaseModel):

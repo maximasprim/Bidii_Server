@@ -49,7 +49,8 @@ def get_article_image(path: str):
     setting, the same pattern already used for career-application CV
     downloads.
     """
-    if not path.startswith("news/"):
+    # Only files directly inside news/: no ".." (which could climb out of the folder), backslashes or empty segments.
+    if not path.startswith("news/") or ".." in path or "\\" in path or "//" in path or "\x00" in path:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Image not found.")
 
     try:
@@ -59,7 +60,7 @@ def get_article_image(path: str):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Image not found.")
 
     content_type = mimetypes.guess_type(path)[0] or "application/octet-stream"
-    return Response(content=file_data, media_type=content_type)
+    return Response(content=file_data, media_type=content_type, headers={"X-Content-Type-Options": "nosniff"})
 
 
 @router.get("/{slug}", response_model=NewsArticleRead)

@@ -71,3 +71,13 @@ def admin_token(client):
     assert response.status_code == 200
     return response.json()["access_token"]
 
+
+
+@pytest.fixture(autouse=True)
+def _fresh_abuse_limits():
+    """The login / public-form limits are per process; every test starts with empty counters."""
+    from app.services.public_ratelimit import limiter
+
+    limiter.reset()
+    yield
+    limiter.reset()

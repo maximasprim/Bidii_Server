@@ -46,6 +46,9 @@ class Settings(BaseSettings):
     jwt_secret: str = "dev-secret-change-in-production"
     jwt_algorithm: str = "HS256"
     jwt_expiry_minutes: int = 480   # how long a login token lasts; while someone is active it is renewed (see /api/admin/refresh)
+    # How many proxies sit in front of the app and append to X-Forwarded-For (Render's load balancer = 1). Only the entry that many
+    # places from the END is trusted as the visitor's address; anything a visitor writes in that header further left is ignored.
+    trusted_proxy_hops: int = 1
     jwt_max_session_minutes: int = 720  # however active, a session can never be renewed past this long after the password was typed
 
     # --- AI ATS Evaluation / AI Job Generation ---------------------------

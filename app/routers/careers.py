@@ -14,7 +14,8 @@ from app.models.career_application import CareerApplication
 from app.models.job_opening import JobOpening
 from app.schemas.career_application import CareerApplicationCreateResponse, CareerApplicationRead
 from app.services.auto_tasks import sync_career_application
-from app.services.notifications import maybe_auto_notify 
+from app.services.notifications import maybe_auto_notify
+from app.services.public_ratelimit import public_form_limit
 from app.services.storage import supabase, BUCKET
 
 logger = logging.getLogger("bidii.careers")
@@ -32,7 +33,7 @@ def _safe_filename(original: str) -> str:
     return name or "cv.pdf"
 
 
-@router.post("/applications", response_model=CareerApplicationCreateResponse, status_code=status.HTTP_201_CREATED)
+@router.post("/applications", response_model=CareerApplicationCreateResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(public_form_limit("careers", 15))])
 async def submit_career_application(
     full_name: str = Form(..., min_length=2, max_length=200),
     email: str = Form(...),
@@ -85,6 +86,9 @@ async def submit_career_application(
         )
     if len(contents) == 0:
         raise HTTPException(status_code=422, detail="The uploaded CV file is empty.")
+    # The browser's label is the sender's word only: the file itself must start like a PDF (the signature is allowed anywhere in the first 1 KB).
+    if b"%PDF-" not in contents[:1024]:
+        raise HTTPException(status_code=422, detail="CV must be a PDF file.")
 
     # settings.upload_dir.mkdir(parents=True, exist_ok=True)
     # careers_dir = settings.upload_dir / "careers"

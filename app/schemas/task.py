@@ -143,8 +143,16 @@ class TaskRead(BaseModel):
     read_only: bool = False  # true when the task is only visible because it belongs to someone on your team
 
 
+class TaskLoanNote(BaseModel):
+    id: str
+    body: str
+    author_name: str
+    created_at: datetime
+
+
 class TaskDetail(TaskRead):
     updates: list[TaskUpdateRead] = []
+    loan_notes: list[TaskLoanNote] = []  # only filled for tasks that come from a loan application
 
 
 class PaginatedTasks(BaseModel):

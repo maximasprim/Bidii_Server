@@ -22,6 +22,8 @@ from app.schemas.auth import (
 from app.services.auth import _bearer_scheme, create_access_token, decode_payload, get_current_admin, hash_password, verify_password
 from app.services.email_sender import EmailError, is_email_configured, send_email
 from app.services.performance_ratelimit import SlidingWindowLimiter
+from app.services import audit_trail
+from app.services.public_ratelimit import check_login_allowed, client_ip, record_login_failure, record_login_success
 
 logger = logging.getLogger("bidii.admin_auth")
 settings = get_settings()
@@ -30,13 +32,20 @@ router = APIRouter(prefix="/api/admin", tags=["admin-auth"])
 
 
 @router.post("/login", response_model=AdminLoginResponse)
-def admin_login(payload: AdminLoginRequest, db: Session = Depends(get_db)) -> AdminLoginResponse:
+def admin_login(payload: AdminLoginRequest, request: Request, db: Session = Depends(get_db)) -> AdminLoginResponse:
     """
     DB-backed admin login. The first admin user is seeded automatically on
     startup from ADMIN_USERNAME/ADMIN_PASSWORD in .env (see main.py) - after
     that, additional admins are created from the dashboard itself
     (POST /api/admin/users), not through environment variables.
     """
+    # Too many wrong passwords from this address (for this username, or overall) in the last 15 minutes: refuse before doing any work.
+    try:
+        check_login_allowed(request, payload.username)
+    except HTTPException:
+        audit_trail.log_blocked_login(db, request, payload.username)
+        raise
+
     user = db.query(AdminUser).filter(AdminUser.username == payload.username).first()
 
     # Always run verify_password, even when no user was found, using a dummy
@@ -48,7 +57,15 @@ def admin_login(payload: AdminLoginRequest, db: Session = Depends(get_db)) -> Ad
 
     if not user or not user.is_active or not password_ok:
         logger.warning("Failed admin login attempt for username=%r", payload.username)
+        record_login_failure(request, payload.username)
+        audit_trail.log_event(
+            db, request, action="login_failed", area="auth", actor_username=payload.username, status_code=401,
+            summary="Sign-in failed: " + ("account is switched off" if user and not user.is_active and password_ok else "wrong username or password"),
+        )
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid username or password.")
+
+    record_login_success(request, payload.username)
+    audit_trail.log_event(db, request, action="login", area="auth", actor=user, summary="Signed in", entity_id=user.id)
 
     token = create_access_token(subject=user.id, role=user.role)
     return AdminLoginResponse(access_token=token, expires_in_minutes=settings.jwt_expiry_minutes, role=user.role)
@@ -96,11 +113,7 @@ def _hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-def _client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
+_client_ip = client_ip  # the trusted-proxy aware version (a visitor can no longer fake their address in X-Forwarded-For)
 
 
 def _send_reset_email(to_email: str, username: str, token: str) -> None:
@@ -177,6 +190,8 @@ def forgot_password(
     db.commit()
 
     background_tasks.add_task(_send_reset_email, user.email, user.username, token)
+    audit_trail.log_event(db, request, action="password_reset_requested", area="auth", actor=user, entity_id=user.id,
+                          summary="A password reset link was requested")
     return MessageResponse(message=GENERIC_FORGOT_MESSAGE)
 
 
@@ -208,4 +223,6 @@ def reset_password(payload: ResetPasswordRequest, request: Request, db: Session 
     ).update({"used_at": now})
     db.commit()
     logger.info("Password reset completed for admin user %r", user.username)
+    audit_trail.log_event(db, request, action="password_reset", area="auth", actor=user, entity_id=user.id,
+                          summary="Password changed using an emailed reset link")
     return MessageResponse(message="Your password has been reset. You can now sign in.")
