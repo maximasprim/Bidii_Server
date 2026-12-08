@@ -145,7 +145,7 @@ def sync_loan_application(db: Session, loan) -> None:
     """Call after a loan application is created, assigned, reassigned or its status changes."""
     try:
         status = loan.status.value if hasattr(loan.status, "value") else str(loan.status)
-        label = f"{loan.full_name} - {loan.product_name}"
+        label = f"{loan.full_name} – {loan.product_name}"
         details = f"{loan.tier_label} · KSh {loan.amount:,.0f} · {loan.phone}"
         # "Contacted" is not the end: the loan stays on the officer's list until it is approved or declined.
         closed = status in ("approved", "declined", "withdrawn")
@@ -153,7 +153,7 @@ def sync_loan_application(db: Session, loan) -> None:
             "cancelled" if status == "withdrawn" else "done" if closed
             else "following_up" if status == "contacted" else "in_progress" if status == "in_progress" else "open"
         )
-        contact_title = f"Follow up {label} - awaiting decision" if status == "contacted" else f"Contact {label}"
+        contact_title = f"Follow up {label} – awaiting decision" if status == "contacted" else f"Contact {label}"
 
         if loan.assigned_loan_officer_id:
             officer = [loan.assigned_loan_officer_id]
@@ -197,7 +197,7 @@ def sync_career_application(db: Session, application) -> None:
         hr = [u.id for u in db.query(AdminUser).filter(AdminUser.role == "hr", AdminUser.is_active.is_(True)).all()]
         _sync(
             db, source_type=CAREER_REVIEW, source_id=application.id, assignees=hr or [None],
-            title=f"Review application: {application.full_name} - {application.role}",
+            title=f"Review application: {application.full_name} – {application.role}",
             description=f"{application.email} · {application.phone}", priority="medium", area="recruitment",
             due=_today() + timedelta(days=3), path="/admin/career-applications", target=target,
             reason=f"career application {status}.",
@@ -416,12 +416,52 @@ def send_task_reminders(db: Session, today: date | None = None) -> int:
     return sent
 
 
+URGENT_NOTE_PREFIX = "Raised to Urgent"
+
+
+def escalate_overdue_tasks(db: Session, today: date | None = None, after_days: int | None = None, batch: int = 1000) -> int:
+    """
+    An open task that is `after_days` or more past its due date is raised to Urgent, once, with a line in its activity.
+    It never lowers anything, never touches done / cancelled tasks, and if a person later lowers the priority again it is
+    not raised a second time (the activity line is what remembers). Returns how many tasks were raised.
+    """
+    from sqlalchemy import exists
+
+    from app.config import get_settings
+
+    days = get_settings().task_urgent_after_overdue_days if after_days is None else after_days
+    if days <= 0:
+        return 0
+    today = today or _today()
+    raised = 0
+    try:
+        already = exists().where(TaskUpdate.task_id == Task.id, TaskUpdate.note.like(f"{URGENT_NOTE_PREFIX}%"))
+        rows = (
+            db.query(Task)
+            .filter(Task.status.in_(OPEN_TASK_STATUSES), Task.due_date.is_not(None), Task.due_date <= today - timedelta(days=days), Task.priority != "urgent", ~already)
+            .limit(batch)
+            .all()
+        )
+        for t in rows:
+            late = (today - t.due_date).days
+            t.priority = "urgent"
+            db.add(TaskUpdate(task_id=t.id, author_id=None, note=f"{URGENT_NOTE_PREFIX}: overdue by {late} days.", progress=t.progress))
+            raised += 1
+        db.commit()
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        logger.exception("Couldn't raise overdue tasks to urgent")
+        return 0
+    return raised
+
+
 def run_housekeeping(db: Session) -> None:
     """Everything that has to happen now and then rather than on a click. Safe to run any time, any number of times."""
     from app.config import get_settings
 
     if get_settings().performance_module_enabled:
         refresh_performance_tasks(db)
+    escalate_overdue_tasks(db)
     send_task_reminders(db)
 
 

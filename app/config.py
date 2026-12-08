@@ -49,6 +49,8 @@ class Settings(BaseSettings):
     # How many proxies sit in front of the app and append to X-Forwarded-For (Render's load balancer = 1). Only the entry that many
     # places from the END is trusted as the visitor's address; anything a visitor writes in that header further left is ignored.
     trusted_proxy_hops: int = 1
+    # An open task that is this many days past its due date is raised to Urgent (once). 0 switches the raising off.
+    task_urgent_after_overdue_days: int = 5
     jwt_max_session_minutes: int = 720  # however active, a session can never be renewed past this long after the password was typed
 
     # --- AI ATS Evaluation / AI Job Generation ---------------------------
