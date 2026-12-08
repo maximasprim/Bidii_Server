@@ -10,6 +10,7 @@ from app.models.access_role import AccessRole
 from app.models.admin_user import AdminUser
 from app.models.role_permission import RolePermission
 from app.schemas.role_permission import (
+    AbilityItem,
     AccessRoleCreate,
     AccessRoleResponse,
     AccessRoleUpdate,
@@ -50,7 +51,9 @@ def get_my_permissions(
     and route guard on every dashboard page load.
     """
     return MyPermissionsResponse(
-        role=current_admin.role, allowed_menus=get_effective_menus_for_role(db, current_admin.role)
+        role=current_admin.role,
+        allowed_menus=get_effective_menus_for_role(db, current_admin.role),
+        abilities=access_roles.abilities_for(db, current_admin.role),
     )
 
 
@@ -62,6 +65,7 @@ def list_role_permissions(db: Session = Depends(get_db)) -> RolePermissionsRespo
     counts = access_roles.user_counts(db)
     return RolePermissionsResponse(
         menus=[MenuItem(path=path, label=label) for path, label in MENU_REGISTRY],
+        abilities=[AbilityItem(**a) for a in access_roles.ABILITIES],
         items=[_read(p.role, p.allowed_menus, p.is_default, custom.get(p.role), counts.get(p.role, 0)) for p in permissions],
     )
 
@@ -75,6 +79,7 @@ def _read(role: str, menus: list[str], is_default: bool, custom: AccessRole | No
         is_custom=custom is not None,
         description=custom.description if custom is not None else None,
         loan_view=custom.loan_view if custom is not None else None,
+        abilities=[k for k in (custom.abilities or []) if k in access_roles.ABILITY_KEYS] if custom is not None else [],
         user_count=user_count,
     )
 
@@ -188,6 +193,9 @@ def create_role(
     """
     if payload.loan_view not in access_roles.LOAN_VIEWS:
         raise HTTPException(status_code=422, detail='loan_view must be "none", "own_branch" or "all".')
+    unknown = [k for k in payload.abilities if k not in access_roles.ABILITY_KEYS]
+    if unknown:
+        raise HTTPException(status_code=422, detail=f"Unknown ability: {', '.join(unknown)}")
     label = payload.label.strip()
     if db.query(AccessRole.id).filter(func.lower(AccessRole.label) == label.lower()).first() is not None or label.lower() in {
         v.lower() for v in access_roles.BUILTIN_LABELS.values()
@@ -211,7 +219,8 @@ def create_role(
     menus = [p for p in dict.fromkeys(menus) if p not in ADMIN_ONLY_MENUS]
 
     role = AccessRole(
-        key=key, label=label, description=(payload.description or None), loan_view=payload.loan_view, created_by=current_admin.username
+        key=key, label=label, description=(payload.description or None), loan_view=payload.loan_view,
+        abilities=list(dict.fromkeys(payload.abilities)), created_by=current_admin.username,
     )
     db.add(role)
     db.add(RolePermission(role=key, allowed_menus=menus, updated_by=current_admin.username))
@@ -244,11 +253,16 @@ def update_role(
         if payload.loan_view not in access_roles.LOAN_VIEWS:
             raise HTTPException(status_code=422, detail='loan_view must be "none", "own_branch" or "all".')
         row.loan_view = payload.loan_view
+    if payload.abilities is not None:
+        unknown = [k for k in payload.abilities if k not in access_roles.ABILITY_KEYS]
+        if unknown:
+            raise HTTPException(status_code=422, detail=f"Unknown ability: {', '.join(unknown)}")
+        row.abilities = list(dict.fromkeys(payload.abilities))
     db.commit()
     db.refresh(row)
     perm_row = db.query(RolePermission).filter(RolePermission.role == role).first()
     menus = list(perm_row.allowed_menus) if perm_row else []
-    _audit(db, current_admin.username, "access_role.update", role, {"label": row.label, "loan_view": row.loan_view})
+    _audit(db, current_admin.username, "access_role.update", role, {"label": row.label, "loan_view": row.loan_view, "abilities": row.abilities or []})
     return AccessRoleResponse(data=_read(role, menus, False, row, access_roles.user_counts(db).get(role, 0)))
 
 

@@ -12,6 +12,15 @@ class MyPermissionsResponse(BaseModel):
 
     role: str
     allowed_menus: list[str]
+    abilities: list[str] = []  # extra things this login may do (see access_roles.ABILITIES); admin has all
+
+
+class AbilityItem(BaseModel):
+    key: str
+    label: str
+    description: str
+    group: str
+    sensitive: bool = False
 
 
 class RolePermissionRead(BaseModel):
@@ -23,6 +32,7 @@ class RolePermissionRead(BaseModel):
     is_custom: bool = False
     description: str | None = None
     loan_view: str | None = None  # custom roles only: "none" | "own_branch" | "all"
+    abilities: list[str] = []  # custom roles only
     user_count: int = 0
 
 
@@ -32,6 +42,7 @@ class RolePermissionsResponse(BaseModel):
 
     menus: list[MenuItem]
     items: list[RolePermissionRead]
+    abilities: list[AbilityItem] = []  # every ability a custom role can be given
 
 
 class RolePermissionUpdate(BaseModel):
@@ -69,13 +80,15 @@ class AccessRoleCreate(BaseModel):
     description: str | None = Field(default=None, max_length=500)
     copy_from: str | None = Field(default=None, description="Start with another role's menus and Staff Performance permissions.")
     allowed_menus: list[str] | None = Field(default=None, description="Menus to start with (ignored when copy_from is given).")
-    loan_view: str = Field(default="none", description='"none", "own_branch" or "all" - read-only view of loan applications.')
+    loan_view: str = Field(default="none", description='"none", "own_branch" or "all" - which loan applications it can see.')
+    abilities: list[str] = Field(default_factory=list, description="Extra things it may do (see GET /role-permissions -> abilities).")
 
 
 class AccessRoleUpdate(BaseModel):
     label: str | None = Field(default=None, min_length=2, max_length=80)
     description: str | None = Field(default=None, max_length=500)
     loan_view: str | None = None
+    abilities: list[str] | None = None
 
 
 class AccessRoleResponse(BaseModel):

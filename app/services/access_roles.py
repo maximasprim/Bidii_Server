@@ -145,3 +145,90 @@ def apply_custom_loan_view(db: Session, query, admin: AdminUser):
     if view == "own_branch" and admin.branch_id:
         return query.filter(LoanApplication.assigned_branch_id == admin.branch_id)
     return query.filter(False)  # noqa: E712 - nothing, not everything
+
+
+# ---------------------------------------------------------------------------
+# Abilities: extra things a CUSTOM role may do, ticked when the role is created or edited on Roles & Permissions.
+# The built-in roles keep their own long-standing rules and are never affected; "admin" can always do everything.
+# To offer a new ability later: add one entry here, then check it where the action happens (has_ability / require_ability).
+# ---------------------------------------------------------------------------
+
+ABILITIES: tuple[dict, ...] = (
+    {
+        "key": "loans.manage",
+        "label": "Work on loan applications",
+        "description": "Change status, move an application to another branch, assign an officer or agent, add notes, and use every filter on the Loan Applications page. Needs the Loan Applications menu and a loan view of \"All\" (or \"Own branch\").",
+        "group": "Loan applications",
+        "sensitive": False,
+    },
+    {
+        "key": "loans.delete",
+        "label": "Delete loan applications",
+        "description": "Permanently remove a loan application with its notes and tasks. Cannot be undone.",
+        "group": "Loan applications",
+        "sensitive": True,
+    },
+    {
+        "key": "contacts.delete",
+        "label": "Delete contact messages",
+        "description": "Permanently remove a contact message and its reply task. Cannot be undone.",
+        "group": "Contact messages",
+        "sensitive": True,
+    },
+)
+ABILITY_KEYS: frozenset[str] = frozenset(a["key"] for a in ABILITIES)
+
+
+def abilities_for(db: Session, role: str) -> list[str]:
+    """What a role may do beyond menus: every ability for admin, the saved ticks for a custom role, nothing for built-ins."""
+    if role == "admin":
+        return [a["key"] for a in ABILITIES]
+    if role in ALL_ROLES:
+        return []
+    row = get_custom_role(db, role)
+    if row is None or not row.is_active:
+        return []
+    return [k for k in (row.abilities or []) if k in ABILITY_KEYS]
+
+
+def has_ability(db: Session, admin: AdminUser, key: str) -> bool:
+    return key in abilities_for(db, admin.role)
+
+
+def can_see_application(db: Session, admin: AdminUser, record: LoanApplication) -> bool:
+    """For a custom role: is this application inside its loan view ('all', or its own branch)? Admin: always."""
+    if admin.role == "admin":
+        return True
+    view = loan_view_for(db, admin.role)
+    if view == "all":
+        return True
+    if view == "own_branch" and admin.branch_id:
+        return record.assigned_branch_id == admin.branch_id
+    return False
+
+
+def can_work_application(db: Session, admin: AdminUser, record: LoanApplication) -> bool:
+    """A custom role with "Work on loan applications" may act on the applications it can see."""
+    return admin.role not in ALL_ROLES and has_ability(db, admin, "loans.manage") and can_see_application(db, admin, record)
+
+
+def require_ability(key: str, menu: str | None = None):
+    """
+    FastAPI dependency: lets admin through, and any custom role that has been given `key` (and, when `menu` is named,
+    that also has that menu). Re-reads the database on every request, like require_menu_access, so a change on the
+    Roles & Permissions page applies at once.
+    """
+    from fastapi import Depends, HTTPException, status
+
+    from app.database import get_db
+    from app.services.auth import get_current_admin
+    from app.services.role_permissions import get_effective_menus_for_role
+
+    def dependency(current_admin=Depends(get_current_admin), db: Session = Depends(get_db)):
+        if current_admin.role == "admin":
+            return current_admin
+        if key in abilities_for(db, current_admin.role) and (menu is None or menu in get_effective_menus_for_role(db, current_admin.role)):
+            return current_admin
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You don't have permission to access this.")
+
+    return dependency

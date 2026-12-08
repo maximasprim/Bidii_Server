@@ -500,7 +500,7 @@ def _loan_notes_for(db: Session, task: Task, admin: AdminUser) -> list[TaskLoanN
         if loan is None:
             return []
         try:
-            _assert_can_touch_application(loan, admin)
+            _assert_can_touch_application(loan, admin, db)
         except HTTPException:
             return []
         rows = (

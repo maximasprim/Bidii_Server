@@ -101,6 +101,11 @@ def _migrate_schema() -> None:
         if "role" in columns and _rows_exist("SELECT 1 FROM admin_users WHERE role = 'regional_manager' LIMIT 1"):
             statements.append("UPDATE admin_users SET role = 'branch_office_admin' WHERE role = 'regional_manager'")
 
+    if "access_roles" in existing_tables:
+        role_columns = {c["name"] for c in inspector.get_columns("access_roles")}
+        if "abilities" not in role_columns:
+            statements.append("ALTER TABLE access_roles ADD COLUMN abilities JSON")
+
     if "role_permissions" in existing_tables:
         # Same rename, applied to a saved menu-access override too - a
         # customization saved under the old role name would otherwise

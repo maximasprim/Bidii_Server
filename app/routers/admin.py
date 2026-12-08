@@ -345,7 +345,7 @@ def list_loan_applications(
     )
 
 
-def _assert_can_touch_application(record: LoanApplication, current_admin: AdminUser) -> None:
+def _assert_can_touch_application(record: LoanApplication, current_admin: AdminUser, db: Session | None = None) -> None:
     """Shared guard for the status-update and assign endpoints below."""
     if current_admin.role == "admin":
         return
@@ -357,6 +357,9 @@ def _assert_can_touch_application(record: LoanApplication, current_admin: AdminU
         if record.assigned_loan_officer_id == current_admin.id:
             return
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This application isn't assigned to you.")
+    # A custom role that was given "Work on loan applications" may act on the applications inside its loan view.
+    if db is not None and access_roles.can_work_application(db, current_admin, record):
+        return
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not permitted.")
 
 
@@ -374,7 +377,7 @@ def update_loan_application_status(
     record = db.query(LoanApplication).filter(LoanApplication.id == application_id).first()
     if record is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Loan application not found.")
-    _assert_can_touch_application(record, current_admin)
+    _assert_can_touch_application(record, current_admin, db)
 
     valid_values = {s.value for s in LoanApplicationStatus}
     if payload.status not in valid_values:
@@ -396,7 +399,7 @@ def _get_application_for_notes(db: Session, application_id: str, current_admin: 
     record = db.query(LoanApplication).filter(LoanApplication.id == application_id).first()
     if record is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Loan application not found.")
-    _assert_can_touch_application(record, current_admin)
+    _assert_can_touch_application(record, current_admin, db)
     return record
 
 
@@ -493,13 +496,13 @@ def assign_loan_application(
     A branch_office_admin can move an application out of a branch they manage into ANY branch;
     the receiving branch is notified.
     """
-    if current_admin.role not in ("admin", "branch_office_admin"):
+    if current_admin.role not in ("admin", "branch_office_admin") and not access_roles.has_ability(db, current_admin, "loans.manage"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not permitted.")
 
     record = db.query(LoanApplication).filter(LoanApplication.id == application_id).first()
     if record is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Loan application not found.")
-    _assert_can_touch_application(record, current_admin)
+    _assert_can_touch_application(record, current_admin, db)
 
     rerouted_to: Branch | None = None
     rerouted_from_name: str | None = None
@@ -590,6 +593,7 @@ def assign_loan_application(
 )
 def list_branch_loan_officers(
     branch_id: str | None = None,
+    include_branch_admins: bool = False,  # also list the branch office admins (for the Loan Applications "assignee" filter)
     db: Session = Depends(get_db),
     current_admin: AdminUser = Depends(get_current_admin),
 ) -> list[AdminUserRead]:
@@ -622,10 +626,11 @@ def list_branch_loan_officers(
     managed = current_admin.managed_branch_ids or []
     if current_admin.role == "branch_office_admin" and branch_id and branch_id not in managed:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You don't manage that branch.")
-    if current_admin.role not in ("admin", "branch_office_admin"):
+    if current_admin.role not in ("admin", "branch_office_admin") and not access_roles.has_ability(db, current_admin, "loans.manage"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not permitted.")
 
-    query = db.query(AdminUser).filter(AdminUser.role.in_(AGENT_ROLES), AdminUser.is_active.is_(True))
+    roles_wanted = [*AGENT_ROLES, "branch_office_admin"] if include_branch_admins and current_admin.role != "branch_office_admin" else list(AGENT_ROLES)
+    query = db.query(AdminUser).filter(AdminUser.role.in_(roles_wanted), AdminUser.is_active.is_(True))
     if current_admin.role == "branch_office_admin":
         # branch_id omitted -> every officer across all the branches this admin manages
         # (the Loan Applications page loads this once, alongside the applications, and
@@ -754,7 +759,7 @@ def delete_career_application(application_id: str, db: Session = Depends(get_db)
 
 @router.delete(
     "/loan-applications/{application_id}",
-    dependencies=[Depends(require_roles("admin"))],
+    dependencies=[Depends(access_roles.require_ability("loans.delete", menu="/admin/loan-applications"))],
     status_code=status.HTTP_204_NO_CONTENT,
 )
 def delete_loan_application(
@@ -771,6 +776,8 @@ def delete_loan_application(
     record = db.query(LoanApplication).filter(LoanApplication.id == application_id).first()
     if record is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Loan application not found.")
+    if not access_roles.can_see_application(db, current_admin, record):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This application isn't in your loan view.")
     who = f"{record.full_name} ({getattr(record, 'product_name', '') or 'loan application'})"
 
     db.query(LoanApplicationNote).filter(LoanApplicationNote.loan_application_id == application_id).delete(synchronize_session=False)
@@ -788,7 +795,7 @@ def delete_loan_application(
 
 @router.delete(
     "/contacts/{message_id}",
-    dependencies=[Depends(require_roles("admin"))],
+    dependencies=[Depends(access_roles.require_ability("contacts.delete", menu="/admin/contacts"))],
     status_code=status.HTTP_204_NO_CONTENT,
 )
 def delete_contact_message(

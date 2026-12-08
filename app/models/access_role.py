@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, String, Text
+from sqlalchemy import JSON, Boolean, DateTime, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -33,6 +33,9 @@ class AccessRole(Base):
     # What this role may see on the Loan Applications page and Overview (read-only; never edit):
     # "none" (default, same as any unrecognised role today) | "own_branch" (its login's branch) | "all".
     loan_view: Mapped[str] = mapped_column(String(20), default="none")
+    # Extra things this role may DO beyond opening menus, e.g. ["loans.manage", "loans.delete"]. The list of possible
+    # abilities lives in code (app/services/access_roles.py ABILITIES); an empty list changes nothing for anyone.
+    abilities: Mapped[list | None] = mapped_column(JSON, nullable=True, default=list)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_by: Mapped[str | None] = mapped_column(String(100), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
