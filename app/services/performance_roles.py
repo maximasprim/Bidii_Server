@@ -106,7 +106,10 @@ def validate_jd(jd: Any, errors: list[str]) -> dict[str, Any]:
         "mandates": _text(jd.get("mandates"), "Decision-making mandates", 3000, errors),
         "planning": _text(jd.get("planning"), "Planning responsibility", 3000, errors),
         "relationships": _text(jd.get("relationships"), "Relationship management", 3000, errors),
-        "qualifications": _text_list(jd.get("qualifications"), "Qualifications", 40, 600, errors),
+        "reporting": _text(jd.get("reporting"), "Reporting relationships", 3000, errors),
+        "qualifications": _text_list(jd.get("qualifications"), "Minimum qualifications", 40, 600, errors),
+        "skills": _text_list(jd.get("skills"), "Experience and skills", 40, 600, errors),
+        "acceptance": _text(jd.get("acceptance"), "Acceptance statement", 1500, errors),
         "approvals": _text_list(jd.get("approvals"), "Approvals", 6, 150, errors),
         "objective_rows": _text_list(jd.get("objective_rows"), "Next-quarter objective rows", 8, 100, errors),
     }

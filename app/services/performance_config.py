@@ -24,6 +24,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "sales_entry_window_days": 10,  # days after month end an officer may still enter/edit
     "ramp_up_months": 0,  # new-hire months with pro-rated targets
     "show_peer_rankings": False,  # may loan officers see peer league tables?
+    "leaderboard_roles": [],  # job-role ids allowed to see the leaderboard (when peer rankings are on); empty = every job role
     "rating_authority": "manager",  # "manager" | "average" - which rating is final
     "achievement_cap_pct": 150,  # a KPI's achievement is capped here before weighting
     "competency_share_pct": 20,  # share of the final score from behavioural competencies
@@ -104,6 +105,10 @@ def validate_config(cfg: dict[str, Any]) -> dict[str, Any]:
 
     if not isinstance(merged["show_peer_rankings"], bool):
         raise ValueError("show_peer_rankings must be true or false.")
+    roles = merged["leaderboard_roles"]
+    if not isinstance(roles, list) or len(roles) > 500 or not all(isinstance(r, str) and 0 < len(r) <= 36 for r in roles):
+        raise ValueError("leaderboard_roles must be a list of job role ids.")
+    merged["leaderboard_roles"] = list(dict.fromkeys(roles))
     if merged["rating_authority"] not in ("manager", "average"):
         raise ValueError("rating_authority must be 'manager' or 'average'.")
 

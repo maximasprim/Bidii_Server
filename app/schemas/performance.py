@@ -485,6 +485,7 @@ class JDExtractResponse(BaseModel):
 class KpiSuggestRequest(BaseModel):
     responsibilities: list[dict[str, Any]] = Field(max_length=15)
     regenerate: bool = False
+    use_ai: bool = True  # False: build the proposal from the responsibilities alone; nothing is sent to an AI provider
 
 
 class KpiSuggestResponse(BaseModel):

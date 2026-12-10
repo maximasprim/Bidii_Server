@@ -27,7 +27,7 @@ import re
 from typing import Any
 
 READER_NAME = "docx-layout-reader"
-READER_VERSION = "docx-layout-v1"
+READER_VERSION = "docx-layout-v1"  # unchanged on purpose: the new keys are additive
 
 _INFO_LABELS = {
     "position title": "title",
@@ -41,6 +41,7 @@ _INFO_LABELS = {
     "date": "date",
 }
 _OTHER_LABELS = (
+    ("reporting relationships", "reporting"),
     ("decision making", "mandates"),
     ("planning responsibility", "planning"),
     ("planning", "planning"),
@@ -207,20 +208,79 @@ def _read_other(tables) -> dict[str, str]:
     return out
 
 
-def _read_qualifications(table) -> list[str]:
+def _read_qualifications(table) -> tuple[list[str], list[str]]:
+    """(minimum qualifications, experience and skills). Items under an 'Experience and Skills' heading go to the second list."""
     lines: list[str] = []
     for row in table.rows:
         for cell in _distinct(row):
             lines.extend(_cell_lines(cell))
     quals: list[str] = []
+    skills: list[str] = []
+    target = quals
     for line in lines:
         n = _norm(line)
         if n.startswith("essential role related"):
             continue
-        if _MIN_HEADING.match(n) or _EXP_HEADING.match(n):
+        if _MIN_HEADING.match(n):
+            target = quals
             continue  # a section heading, not an item
-        quals.append(line.rstrip(" ;"))
-    return quals
+        if _EXP_HEADING.match(n):
+            target = skills
+            continue
+        target.append(line.rstrip(" ;"))
+    return quals, skills
+
+
+_APPROVAL_START = re.compile(r"^\s*approvals?\s*:?\s*$", re.IGNORECASE)
+_APPROVAL_DATE = re.compile(r"^(.*?)\s*\bdate\b\s*:?\s*$", re.IGNORECASE)
+_BLANK_LINE = re.compile(r"^[\s_.\-–]*$")
+
+
+def _read_acceptance(document) -> str:
+    """The acceptance statement printed under the 'ACCEPTANCE' heading (up to 'SIGNED BY JOB HOLDER')."""
+    out: list[str] = []
+    on = False
+    for paragraph in document.paragraphs:
+        for line in _lines(paragraph.text):
+            if not on:
+                on = line.strip().upper().rstrip(":") == "ACCEPTANCE"
+                continue
+            if re.match(r"(?i)signed by", line):
+                return " ".join(out).strip()
+            out.append(line)
+    return ""
+
+
+def _read_approvals(document) -> list[str]:
+    """
+    The job titles that approve the JD (e.g. 'Supervisor', 'General Manager - Commercial', 'CEO'), read from the lines
+    after the 'APPROVALS' heading. Names that sit on a signature line ('Jane Doe Date') are deliberately NOT returned:
+    people change, the job titles do not. A short all-capitals abbreviation ('RM Date') is a title, not a name.
+    """
+    out: list[str] = []
+    started = False
+    for paragraph in document.paragraphs:
+        if started and paragraph.style is not None and paragraph.style.name == "ApprovalTitle":
+            # Written by our own Word export: "<job title><tab>Date" - always a job title, whatever it looks like.
+            title = re.sub(r"\s+", " ", paragraph.text.split("\t")[0]).strip()
+            if title and title not in out:
+                out.append(title)
+            continue
+        for line in _lines(paragraph.text):
+            if not started:
+                started = bool(_APPROVAL_START.match(line))
+                continue
+            if _BLANK_LINE.match(line):
+                continue
+            m = _APPROVAL_DATE.match(line)
+            if m:
+                label = m.group(1).strip()
+                if label and re.fullmatch(r"[A-Z]{2,5}", label) and label not in out:
+                    out.append(label)
+                continue
+            if line not in out:
+                out.append(line)
+    return out[:6]
 
 
 def _read_competencies(table) -> list[dict[str, str]]:
@@ -271,6 +331,7 @@ def read_house_jd(data: bytes) -> dict[str, Any] | None:
                            "competenc" not in _first_row_text(t)), None)
         comp_table = next((t for t in tables if t.rows and "competenc" in _first_row_text(t)), None)
 
+        qualifications, skills = _read_qualifications(qual_table) if qual_table is not None else ([], [])
         missing = []
         if qual_table is None:
             missing.append("qualifications")
@@ -281,12 +342,12 @@ def read_house_jd(data: bytes) -> dict[str, Any] | None:
             "title": info.get("title", ""), "reports_to": info.get("reports_to", ""), "branch": info.get("branch", ""),
             "department": info.get("department", ""), "grade": info.get("grade", ""), "date": info.get("date", ""),
             "purpose": info.get("purpose", ""), "mandates": other.get("mandates", ""), "planning": other.get("planning", ""),
-            "relationships": other.get("relationships", ""),
+            "relationships": other.get("relationships", ""), "reporting": other.get("reporting", ""),
             "responsibilities": [
                 {"title": r["title"], "weight_pct": r["weight_pct"], "description": "\n".join(r["duties"]), "criteria": r["criteria"]}
                 for r in responsibilities
             ],
-            "qualifications": _read_qualifications(qual_table) if qual_table is not None else [],
+            "qualifications": qualifications, "skills": skills, "approvals": _read_approvals(document), "acceptance": _read_acceptance(document),
             "competencies": _read_competencies(comp_table) if comp_table is not None else [],
             "_sections_missing": missing,
         }

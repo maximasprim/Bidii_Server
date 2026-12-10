@@ -11,6 +11,8 @@ AI endpoints only ever return DRAFTS. Saving is a separate, explicit PUT by an a
 
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
@@ -131,6 +133,10 @@ async def extract_jd(
     filename: str = Query(..., min_length=1, max_length=200, description="Original file name; used only to check the extension."),
     regenerate: bool = False,
     force_ai: bool = Query(False, description="Skip the exact layout reader and always use AI (DOCX files in the house layout are otherwise read directly)."),
+    mode: Literal["auto", "layout", "ai"] = Query(
+        "auto",
+        description="auto: read a house-layout DOCX directly, otherwise use AI (the original behaviour). layout: ONLY the exact layout reader, never AI. ai: always AI.",
+    ),
     db: Session = Depends(get_db),
     current_admin: AdminUser = Depends(get_current_admin),
 ):
@@ -139,16 +145,29 @@ async def extract_jd(
     stored. The type is decided from the content, not from Content-Type.
 
     A DOCX in the company's JD layout is read DIRECTLY from its tables (exact, free, no AI key needed,
-    nothing leaves the server). Anything else - a PDF, a free-form document - goes to AI as before.
+    nothing leaves the server). Anything else - a PDF, a free-form document - goes to AI as before ("auto").
+    The admin can also choose: mode="layout" never reaches AI (a file that isn't in the layout is refused with a clear
+    message), mode="ai" always does.
     """
     data = await upload.read_limited(request.stream(), declared_length=request.headers.get("content-length"))
     kind = upload.sniff_kind(data, filename)
+    use_ai_only = force_ai or mode == "ai"
+    if mode == "layout" and kind != "docx":
+        raise HTTPException(
+            status_code=422,
+            detail="Only a Word (.docx) file in the company JD layout can be read without AI. Save it as .docx, type it in, or choose \"Draft with AI\".",
+        )
     text = await run_in_threadpool(upload.extract_text, kind, data)
-    if kind == "docx" and not force_ai:
+    if kind == "docx" and not use_ai_only:
         local = await run_in_threadpool(jd_import.read_docx, data)
         if local is not None:
             log_audit(db, current_admin.username, "jd_read_from_docx", "performance_role", None, {"reader": local["ai"]["prompt_version"]})
             return local
+    if mode == "layout":
+        raise HTTPException(
+            status_code=422,
+            detail="This file isn't in the company JD layout (position box, Key Responsibilities | % of Time | Measurement Criteria table), so it can't be read without AI. Type it in, or choose \"Draft with AI\".",
+        )
     redacted = upload.redact_for_ai(text)
     try:
         result = await run_in_threadpool(ai.extract_jd_draft, db, redacted, current_admin.username, regenerate=regenerate)
@@ -171,6 +190,6 @@ def suggest_kpis(payload: KpiSuggestRequest, db: Session = Depends(get_db), curr
         raise HTTPException(status_code=400, detail="; ".join(hard[:6]))
     if not resps:
         raise HTTPException(status_code=400, detail="Add at least one key responsibility first.")
-    result = ai.suggest_kpis(db, resps, current_admin.username, regenerate=payload.regenerate)
+    result = ai.suggest_kpis(db, resps, current_admin.username, regenerate=payload.regenerate, use_ai=payload.use_ai)
     log_audit(db, current_admin.username, "ai_kpis_suggested", "performance_role", None, {"ai_used": result["ai_used"]})
     return result

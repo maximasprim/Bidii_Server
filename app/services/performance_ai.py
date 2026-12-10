@@ -235,7 +235,7 @@ def parse_kpi_proposals(raw: str, n_resps: int) -> dict[int, list[dict[str, Any]
     return proposals
 
 
-def suggest_kpis(db: Session, responsibilities: list[dict[str, Any]], username: str, *, regenerate: bool = False) -> dict[str, Any]:
+def suggest_kpis(db: Session, responsibilities: list[dict[str, Any]], username: str, *, regenerate: bool = False, use_ai: bool = True) -> dict[str, Any]:
     """Proposed KPI rows for the admin to edit. Weights always come from the responsibilities, never from the AI."""
     resps = [{"title": r["title"], "weight_pct": r["weight_pct"], "criteria": r.get("criteria", [])} for r in responsibilities]
     total = sum((Decimal(str(r["weight_pct"])) for r in resps), Decimal(0))
@@ -246,8 +246,10 @@ def suggest_kpis(db: Session, responsibilities: list[dict[str, Any]], username: 
     meta: dict[str, Any] | None = None
     proposals: dict[int, list[dict[str, Any]]] | None = None
     fallback_reason: str | None = None
-    hit = None if regenerate else _cached(db, "kpi_suggestion", input_hash)
+    hit = None if regenerate or not use_ai else _cached(db, "kpi_suggestion", input_hash)
     try:
+        if not use_ai:
+            raise AIUnavailable("AI was not used: you chose to build them from the responsibilities.")
         if hit:
             proposals = {int(k): v for k, v in hit.output["proposals"].items()}
             meta = _ai_meta(hit.provider, hit.model, hit.prompt_version, True)

@@ -9,6 +9,8 @@ and the editable blank appraisal template.  Prefix: /api/admin/performance
   DELETE /appraisals/{id}/extraction     throw the draft away (the original file stays attached)
   GET    /appraisals/{id}/file           the original, as an attachment (audited)
   GET    /roles/{id}/appraisal-template.docx
+  GET    /roles/{id}/jd.docx             the saved job description as a Word file in the company JD layout
+  POST   /roles/{id}/jd-preview.docx     the same Word file built from the unsaved draft on screen (used by the Preview tab; nothing is saved)
   POST   /entries/{entry_id}/evidence    attach a PDF/PNG/JPG to a monthly figure     GET .../evidence  download it
 Every route has the performance menu guard AND the appraisal/person must be in the caller's scope (404 otherwise).
 Uploads and AI calls are rate-limited per user. Audit entries carry ids only.
@@ -32,6 +34,7 @@ from app.routers.admin_performance_appraisals import _audit, _load
 from app.services import performance_ai as ai
 from app.services import performance_appraisal_docx as docx_form
 from app.services import performance_appraisal_pdf as pdf
+from app.services import performance_jd_docx as jd_docx
 from app.services import performance_appraisals as pa
 from app.services import performance_entries as pe
 from app.services import performance_extraction as ex
@@ -41,6 +44,7 @@ from app.services import performance_upload as upload
 from app.services.auth import get_current_admin
 from app.services.performance_config import log_audit
 from app.services.performance_ratelimit import rate_limited
+from app.services import performance_roles as roles_svc
 from app.services.performance_roles import kpis_for, latest_version
 from app.services.performance_scope import PerformanceScope, get_performance_scope
 
@@ -274,6 +278,37 @@ def blank_template_docx(role_id: str, db: Session = Depends(get_db)) -> Response
         raise HTTPException(status_code=404, detail="That job role has no job description yet.")
     data = docx_form.render(pdf.blank_detail(role.name, version, kpis_for(db, version.id)), pdf.RATING_GUIDE)
     return _attachment(data, f"appraisal-template-{role.key}.docx", "docx")
+
+
+@router.get("/roles/{role_id}/jd.docx", dependencies=[manage_access])
+def jd_docx_file(role_id: str, db: Session = Depends(get_db), current_admin: AdminUser = Depends(get_current_admin)) -> Response:
+    """The latest saved job description in the company's JD layout (logo, position box, responsibilities table, approvals)."""
+    role = db.get(PerformanceRole, role_id)
+    version = latest_version(db, role_id) if role else None
+    if role is None or version is None:
+        raise HTTPException(status_code=404, detail="That job role has no job description yet.")
+    log_audit(db, current_admin.username, "jd_downloaded", "performance_role", role.id, {"version": version.version})
+    return _attachment(jd_docx.render(role.name, version.jd or {}), f"jd-{role.key}.docx", "docx")
+
+
+class JdPreviewBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    jd: dict[str, Any] = Field(default_factory=dict)
+
+
+@router.post("/roles/{role_id}/jd-preview.docx", dependencies=[manage_access])
+def jd_preview_docx(role_id: str, payload: JdPreviewBody, db: Session = Depends(get_db)) -> Response:
+    """
+    The Word file for the draft being edited, built by the SAME renderer as the download, so the Preview tab is an exact replica.
+    Nothing is saved and nothing is audited; the draft is tidied by the normal validator first (problems are not reported here -
+    Save reports them).
+    """
+    role = db.get(PerformanceRole, role_id)
+    if role is None:
+        raise HTTPException(status_code=404, detail="That job role wasn't found.")
+    errors: list[str] = []
+    jd = roles_svc.validate_jd(payload.jd, errors)
+    return _attachment(jd_docx.render(role.name, jd), f"jd-preview-{role.key}.docx", "docx")
 
 
 # ---- evidence for a monthly figure ---------------------------------------------------------------------------------

@@ -3,6 +3,7 @@ Staff Performance - scores and reports (Phase 3).  Prefix /api/admin/performance
 
   GET  /me                      my own score, KPIs, trend and how it was calculated
   GET  /person/{profile_id}     one person (in scope)
+  GET  /leaderboard             staff leaderboard: compare with my team / branch / region / everyone, plus filters (staff only when 'show_peer_rankings' is on and their job role is allowed; admin / HR / executive always)
   GET  /team                    a leader's reporting line (default: me; ?leader_id=)
   GET  /unit/{unit_id}          a branch / department: heatmap, vs organisation, small-unit caution
   GET  /region/{region_id}      branch comparison, category mix, target vs actual
@@ -43,6 +44,7 @@ from app.services.performance_permissions import needs
 
 router = APIRouter(prefix="/api/admin/performance/reports", tags=["admin-performance-reports"])
 export_limit = Depends(rate_limited("report-export", limit=30, window_seconds=3600))
+leaderboard_limit = Depends(rate_limited("leaderboard", limit=120, window_seconds=3600))
 _NOT_FOUND = HTTPException(status_code=404, detail="That wasn't found.")
 LIVE = ("active", "probation", "pip")
 
@@ -197,6 +199,132 @@ def my_report(period: str = Query(default="ytd", max_length=30), db: Session = D
 @router.get("/person/{profile_id}", dependencies=[my_access])
 def person_report(profile_id: str, period: str = Query(default="ytd", max_length=30), db: Session = Depends(get_db), admin: AdminUser = Depends(get_current_admin)) -> dict[str, Any]:
     return _person_payload(db, _scope(admin, db), profile_id, period, admin)
+
+
+# ---- leaderboard ----------------------------------------------------------------------------------------------------
+
+LEADERBOARD_LEVELS = (
+    ("team", "My team"),  # people with the same line manager as me
+    ("branch", "My branch"),  # my branch / team unit
+    ("region", "My region"),  # every branch in my branch's region
+    ("organisation", "Whole organisation"),
+)
+
+
+def _competition_ranks(rows: list[dict[str, Any]]) -> None:
+    """Adds `rank` in place (1, 2, 2, 4: people on the same score share a place). `rows` must already be sorted best first."""
+    for i, r in enumerate(rows):
+        r["rank"] = i + 1 if i == 0 or r["score"] != rows[i - 1]["score"] else rows[i - 1]["rank"]
+
+
+@router.get("/leaderboard", dependencies=[my_access, leaderboard_limit])
+def staff_leaderboard(
+    period: str = Query(default="ytd", max_length=30),
+    level: Literal["team", "branch", "region", "organisation"] | None = Query(default=None, description="Compare with my team, branch, region or everyone. Omitted: the narrowest level with enough people."),
+    role_id: str | None = Query(default=None, max_length=36, description="A job role id, or 'all'. Omitted: the viewer's own job role."),
+    unit_id: str | None = Query(default=None, max_length=36, description="Narrow to one branch / team"),
+    region_id: str | None = Query(default=None, max_length=36, description="Narrow to one region"),
+    category: str | None = Query(default=None, max_length=40, description="Only show people in this performance category (ranks are kept)"),
+    limit: int = Query(default=50, ge=1, le=200),
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> dict[str, Any]:
+    """
+    Ranks everyone who is currently on the team by their verified score for the period. The viewer picks who to be compared with
+    (their team, branch, region or the whole organisation) and can narrow by job role, branch, region and performance category.
+    Read-only: nothing is stored and no existing score is touched.
+
+    Who sees it: admin, HR and the executive view always; everyone else only when "Let staff see how they rank against peers"
+    (show_peer_rankings) is on AND their job role is allowed (leaderboard_roles; empty = every job role). Staff get name, job role,
+    branch, score and category - never KPIs, PIP status or notes. A group smaller than SMALL_UNIT people is not ranked for staff
+    (a rank in a tiny group would single someone out).
+    """
+    scope = _scope(admin, db)
+    privileged = scope.is_admin or scope.is_hr or scope.is_executive
+    if not privileged:
+        cfg = get_org_config(db)[0]
+        if not cfg.get("show_peer_rankings", False):
+            return {"enabled": False}
+        if not scope.own_profile_id:
+            raise HTTPException(status_code=404, detail="You don't have a performance profile yet. Please ask HR to set one up.")
+        allowed_roles = cfg.get("leaderboard_roles") or []
+        mine_row = db.get(StaffProfile, scope.own_profile_id)
+        if allowed_roles and (mine_row is None or mine_row.performance_role_id not in allowed_roles):
+            return {"enabled": False}
+    period_obj = _period(period, db)
+
+    ids = _live_ids(db)
+    ctx = pr.load_ctx(db, ids, period_obj.start, period_obj.end)
+    people = [p for p in pr.score_many(ctx, ids, period_obj) if p["score"] is not None]
+
+    own = ctx.profiles.get(scope.own_profile_id) if scope.own_profile_id else None
+    if role_id is None:
+        role_id = own.performance_role_id if own is not None else "all"
+    category_keys = [c["key"] for c in ctx.scale.categories]
+    if category is not None and category not in category_keys:
+        raise HTTPException(status_code=422, detail="That performance category doesn't exist.")
+
+    # Who can be picked in the filters: only roles, branches and regions that actually have a scored person.
+    role_opts = {p["role_id"]: p["role_name"] for p in people if p["role_id"]}
+    unit_opts = {p["unit_id"]: p["unit_name"] for p in people if p["unit_id"]}
+    today = today_nairobi()
+    region_rows = [(r.id, r.name) for r in db.query(Region).filter(Region.is_active.is_(True)).order_by(Region.name)]
+    region_units = {rid: set(pr.region_unit_ids(db, rid, today)) for rid, _n in region_rows}
+    region_opts = [{"id": rid, "name": n} for rid, n in region_rows if region_units[rid] & set(unit_opts)]
+
+    pool = people if role_id == "all" else [p for p in people if p["role_id"] == role_id]
+
+    # The four comparison levels, all relative to the viewer. None = not available (no line manager / branch / region on file).
+    my_manager = own.manager_id if own is not None else None
+    my_unit = own.unit_id if own is not None else None
+    my_region_units = next((us for us in region_units.values() if my_unit and my_unit in us), None)
+    members: dict[str, set[str] | None] = {
+        "team": {p["profile_id"] for p in pool if ctx.profiles[p["profile_id"]].manager_id == my_manager} if my_manager else None,
+        "branch": {p["profile_id"] for p in pool if p["unit_id"] == my_unit} if my_unit else None,
+        "region": {p["profile_id"] for p in pool if p["unit_id"] in my_region_units} if my_region_units else None,
+        "organisation": {p["profile_id"] for p in pool},
+    }
+    if level is None:  # the narrowest level that is big enough to be a meaningful ranking
+        level = next((k for k in ("team", "branch", "region") if members[k] is not None and len(members[k]) >= pr.SMALL_UNIT), "organisation")
+    levels = [{"key": k, "label": label, "available": members[k] is not None, "people": len(members[k] or ())} for k, label in LEADERBOARD_LEVELS]
+
+    chosen = members[level]
+    group = [p for p in pool if chosen is not None and p["profile_id"] in chosen]
+    if unit_id:
+        group = [p for p in group if p["unit_id"] == unit_id]
+    if region_id:
+        allowed_units = region_units.get(region_id, set())
+        group = [p for p in group if p["unit_id"] in allowed_units]
+    group.sort(key=lambda p: (-p["score"], p["name"].lower()))
+
+    def row(p: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "name": p["name"], "role_name": p["role_name"], "unit_name": p["unit_name"], "score": p["score"], "category": p["category"],
+            "achievement_pct": (p["headline"] or {}).get("pct"), "is_me": p["profile_id"] == scope.own_profile_id,
+        }
+
+    ranked = [row(p) for p in group]
+    _competition_ranks(ranked)
+    result: dict[str, Any] = {
+        "enabled": True, "period": _period_json(period_obj), "scale": _scale_json(ctx),
+        "filters": {"level": level, "role_id": role_id, "unit_id": unit_id, "region_id": region_id, "category": category},
+        "levels": levels, "unavailable": chosen is None,
+        "options": {
+            "roles": sorted(({"id": i, "name": n} for i, n in role_opts.items()), key=lambda r: r["name"].lower()),
+            "units": sorted(({"id": i, "name": n} for i, n in unit_opts.items()), key=lambda r: r["name"].lower()),
+            "regions": region_opts,
+        },
+        "total": len(ranked), "items": [], "me": None, "too_small": False, "limit": limit, "shown_to": "everyone" if privileged else "staff",
+    }
+    if not privileged and chosen is not None and len(ranked) < pr.SMALL_UNIT:
+        result["too_small"] = True
+        return result
+    mine = next((r for r in ranked if r["is_me"]), None)
+    result["me"] = {"rank": mine["rank"], "of": len(ranked), "score": mine["score"], "category": mine["category"]} if mine else None
+    shown = [r for r in ranked if category is None or r["category"]["key"] == category]
+    result["matching"] = len(shown)
+    result["items"] = shown[:limit]
+    return result
 
 
 # ---- groups ---------------------------------------------------------------------------------------------------------
