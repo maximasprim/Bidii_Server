@@ -58,6 +58,7 @@ if settings.performance_module_enabled:
     # below creates them. With the flag off this never runs and no performance
     # table exists.
     importlib.import_module("app.models.performance")
+    importlib.import_module("app.models.performance_survey")  # staff surveys: extra tables, nothing existing is altered
 
 importlib.import_module("app.models.app_migration")  # registers the one-time-steps table so create_all builds it
 importlib.import_module("app.models.admin_audit_log")  # registers the audit trail table so create_all builds it
@@ -657,6 +658,9 @@ if settings.performance_module_enabled:
         admin_performance_reports,
         admin_performance_roles,
         admin_performance_targets,
+        admin_performance_roles,
+        admin_performance_surveys,
+        admin_performance_targets,
     )
 
     app.include_router(admin_performance.router)
@@ -674,6 +678,7 @@ if settings.performance_module_enabled:
     app.include_router(admin_performance_notifications.router)
     app.include_router(admin_performance_ops.router)
     app.include_router(admin_performance_360.router)
+    app.include_router(admin_performance_surveys.router)
     app.include_router(admin_performance_cascade.router)
     app.include_router(admin_performance_pack.router)
     app.include_router(admin_performance_ops.internal)

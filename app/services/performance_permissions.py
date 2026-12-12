@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models.performance import PerformancePermissionGrant
 from app.services.auth import get_current_admin
+from app.services.role_permissions import ALL_ROLES
 from app.services.performance_scope import PerformanceScope, get_performance_scope
 
 log = logging.getLogger(__name__)
@@ -77,6 +78,9 @@ CAPABILITIES: tuple[Capability, ...] = (
     Capability("entries.reopen", "Reopen a verified monthly figure", "Take a verified figure back to be corrected.", "Figures and appraisals", _AH, manager_scope=True),
     Capability("appraisals.reopen", "Reopen a finalised appraisal", "Take a finalised appraisal back to be corrected.", "Figures and appraisals", _AH),
     Capability("threesixty.manage", "Run 360 feedback cycles", "Create cycles, choose who is reviewed and move a cycle along.", "Figures and appraisals", _AH),
+    Capability("surveys.manage", "Create and run staff surveys", "Build a survey, choose who answers, open and close it, and read the results.", "Figures and appraisals", _AH),
+    # On for every role by default (so nothing changes until a box is unticked). Off for a role = no "Surveys" item in their menu and they are not invited.
+    Capability("surveys.take", "Answer staff surveys", "Shows the Surveys item in the menu and lets them answer the surveys they are invited to. Untick it for a role that should not take surveys.", "Figures and appraisals", tuple(ALL_ROLES), menu="/admin/my-performance"),
     # --- Imports and data ---
     Capability("imports.manage", "Import figures from Excel", "Upload, check, commit and remove an import.", "Imports and data", _AH),
     Capability("imports.history", "Compare, undo and restore past imports", "Compare versions of an import and restore or unpost an earlier one.", "Imports and data", _AH, sensitive=True),

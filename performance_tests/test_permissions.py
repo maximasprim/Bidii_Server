@@ -12,10 +12,11 @@ from performance_tests.org import build_world
 BASE = "/api/admin/performance"
 
 # What the code did BEFORE permissions became editable: which roles could do each action. The catalogue's defaults must equal this.
+EVERYONE = {"surveys.take"}  # on for every role by default
 ADMIN_ONLY = {"structure.edit", "orgsetup.manage", "retention.anonymise", "audit.view"}
 ADMIN_AND_HR = {
     "settings.edit", "roles.edit", "roles.jd", "levels.edit", "org.placement", "org.coverage", "org.health", "staff.manage", "targets.set",
-    "targets.decide", "cascade.manage", "entries.reopen", "appraisals.reopen", "threesixty.manage", "imports.manage", "imports.history",
+    "targets.decide", "cascade.manage", "entries.reopen", "appraisals.reopen", "threesixty.manage", "surveys.manage", "imports.manage", "imports.history",
     "reports.recompute", "packs.generate", "ops.data_quality", "notifications.status", "locks.manage", "governance.notice", "retention.view",
 }
 
@@ -41,7 +42,7 @@ def audit(client, w, who):  # a route guarded by "audit.view"
 
 
 def test_the_defaults_equal_the_old_hard_coded_rules():
-    assert set(perm.BY_KEY) == ADMIN_ONLY | ADMIN_AND_HR | TASKS_TEAM and len(perm.BY_KEY) == 29
+    assert set(perm.BY_KEY) == ADMIN_ONLY | ADMIN_AND_HR | TASKS_TEAM | EVERYONE and len(perm.BY_KEY) == 31
     for key in ADMIN_ONLY | TASKS_TEAM:
         assert perm.BY_KEY[key].default_roles == ("admin",)
     for key in ADMIN_AND_HR:
@@ -129,17 +130,17 @@ def test_my_permissions_follow_changes_at_once(client, db):
     w = build_world(client, db)
     mine = lambda who: set(client.get(f"{BASE}/permissions/me", headers=w.h[who]).json()["capabilities"])  # noqa: E731
     assert mine("admin1") == set(perm.BY_KEY)
-    assert mine("hr1") == ADMIN_AND_HR
+    assert mine("hr1") == ADMIN_AND_HR | EVERYONE
     put(client, w, "admin1", "hr", "staff.manage", False)
     put(client, w, "admin1", "hr", "audit.view", True, confirm_sensitive=True)
-    assert mine("hr1") == (ADMIN_AND_HR - {"staff.manage"}) | {"audit.view"}
+    assert mine("hr1") == (ADMIN_AND_HR - {"staff.manage"}) | {"audit.view"} | EVERYONE
     assert "staff.manage" not in mine("lo1") or role_of(db, "lo1") == "hr"
 
 
 def test_the_matrix_describes_every_permission_for_every_role(client, db):
     w = build_world(client, db)
     d = client.get(f"{BASE}/permissions", headers=w.h["admin1"]).json()
-    assert "admin" not in d["roles"] and "hr" in d["roles"] and "line_manager" in d["roles"] and len(d["capabilities"]) == 29
+    assert "admin" not in d["roles"] and "hr" in d["roles"] and "line_manager" in d["roles"] and len(d["capabilities"]) == 31
     cap = next(c for c in d["capabilities"] if c["key"] == "staff.manage")
     assert cap["default_roles"] == ["admin", "hr"] and cap["group"] in d["groups"] and cap["sensitive"] is False
     assert cap["cells"]["hr"] == {"allowed": True, "default": True, "overridden": False, "menu_missing": cap["cells"]["hr"]["menu_missing"], "locked": False}
