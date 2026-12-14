@@ -361,10 +361,10 @@ def test_a_winner_can_move_between_rounds_and_out(client, w):
     r = client.put(f"{C}/{cid}/winners/{wj['id']}", json={"name": "Ruiru", "round_id": feb["id"]}, headers=w.h["hr1"])
     assert r.json()["round_id"] == feb["id"]
     got = client.get(f"{C}/{cid}", headers=w.h["hr1"]).json()
-    assert [len(x["winners"]) for x in got["rounds"]] == [0, 1]
+    assert {x["label"]: len(x["winners"]) for x in got["rounds"]} == {"January": 0, "February": 1}
     client.put(f"{C}/{cid}/winners/{wj['id']}", json={"name": "Ruiru"}, headers=w.h["hr1"])
     got = client.get(f"{C}/{cid}", headers=w.h["hr1"]).json()
-    assert [x["name"] for x in got["winners"]] == ["Ruiru"] and got["rounds"][1]["winners"] == []
+    assert [x["name"] for x in got["winners"]] == ["Ruiru"] and all(x["winners"] == [] for x in got["rounds"])
     assert client.put(f"{C}/{cid}/winners/{wj['id']}", json={"name": "Ruiru", "round_id": "nope"}, headers=w.h["hr1"]).status_code == 404
 
 
@@ -400,3 +400,34 @@ def test_round_winner_cap_and_campaign_delete(client, w, bucket):
     winner(client, w, cid, "Loose one")  # another group has its own allowance
     assert client.delete(f"{C}", headers=w.h["hr1"]).status_code in (404, 405)
     assert client.delete(f"{C}/{cid}", headers=w.h["hr1"]).status_code == 200
+
+
+def test_rounds_can_be_reordered_and_staff_follow_that_order(client, w):
+    cid = new(client, w)
+    publish(client, w, cid)
+    ids = {}
+    for label in ("January", "February", "March"):
+        r = rnd(client, w, cid, label).json()
+        ids[label] = r["id"]
+        winner(client, w, cid, f"{label} winner", r["id"])
+        client.post(f"{C}/{cid}/rounds/{r['id']}/announce", headers=w.h["hr1"])
+    fin = rnd(client, w, cid, "Final winners", "final").json()
+    winner(client, w, cid, "Overall", fin["id"])
+    client.post(f"{C}/{cid}/rounds/{fin['id']}/announce", headers=w.h["hr1"])
+
+    def labels(who):
+        got = (client.get(f"{C}/{cid}", headers=w.h[who]).json() if who == "hr1" else mine(client, w, who)[0])
+        return [r["label"] for r in got["rounds"]]
+
+    assert [l for l in labels("hr1") if l != "Final winners"] == ["March", "February", "January"]  # the newest round is on top
+    order = [fin["id"], ids["January"], ids["February"], ids["March"]]
+    assert client.put(f"{C}/{cid}/rounds/order", json={"ids": order}, headers=w.h["hr1"]).status_code == 200
+    assert [l for l in labels("lo1") if l != "Final winners"] == ["January", "February", "March"]
+    # stale or wrong lists, and permissions
+    assert client.put(f"{C}/{cid}/rounds/order", json={"ids": order[:-1]}, headers=w.h["hr1"]).status_code == 422
+    assert client.put(f"{C}/{cid}/rounds/order", json={"ids": order + [order[0]]}, headers=w.h["hr1"]).status_code == 422
+    assert client.put(f"{C}/{cid}/rounds/order", json={"ids": ["nope"] * 4}, headers=w.h["hr1"]).status_code == 422
+    assert client.put(f"{C}/{cid}/rounds/order", json={"ids": order}, headers=w.h["lo1"]).status_code == 403
+    # a round added later goes to the top
+    apr = rnd(client, w, cid, "April").json()
+    assert labels("hr1")[0] == "April"

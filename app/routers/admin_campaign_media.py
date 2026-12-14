@@ -327,11 +327,31 @@ def add_round(campaign_id: str, body: RoundBody, admin: AdminUser = Depends(get_
         raise HTTPException(status_code=422, detail="This campaign already has its final winners round.")
     if any(r.label.lower() == label.lower() for r in rows):
         raise HTTPException(status_code=422, detail="There is already a round with that name.")
-    r = SurveyCampaignRound(campaign_id=c.id, label=label, kind=body.kind, position=max((x.position for x in rows), default=0) + 1)
+    # a new round goes to the top of the list (the newest first); HR can drag it elsewhere
+    r = SurveyCampaignRound(campaign_id=c.id, label=label, kind=body.kind, position=min((x.position for x in rows), default=1) - 1)
     db.add(r)
     db.commit()
     log_audit(db, admin.username, "campaign.round_added", "survey_campaign", c.id, {"kind": r.kind})
     return {**_round_json(r), "winners": []}
+
+
+class OrderBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ids: list[str] = Field(min_length=1, max_length=cm.MAX_ROUNDS)
+
+
+@router.put("/campaigns/{campaign_id}/rounds/order", dependencies=[manage])  # declared before /rounds/{round_id} so "order" is never read as an id
+def reorder_rounds(campaign_id: str, body: OrderBody, admin: AdminUser = Depends(get_current_admin), db: Session = Depends(get_db)) -> dict[str, Any]:
+    """The order staff see the rounds in (the final winners always come first). Send every round's id, in the order wanted."""
+    c = _campaign(db, campaign_id)
+    rows = {r.id: r for r in db.query(SurveyCampaignRound).filter_by(campaign_id=c.id).all()}
+    if len(set(body.ids)) != len(body.ids) or set(body.ids) != set(rows):
+        raise HTTPException(status_code=422, detail="The list of rounds has changed. Reload the page and try again.")
+    for i, rid in enumerate(body.ids):
+        rows[rid].position = i
+    db.commit()
+    log_audit(db, admin.username, "campaign.rounds_reordered", "survey_campaign", c.id)
+    return {"ids": body.ids}
 
 
 @router.put("/campaigns/{campaign_id}/rounds/{round_id}", dependencies=[manage])
