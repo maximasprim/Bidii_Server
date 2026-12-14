@@ -10,6 +10,9 @@ HR / admin (permission "surveys.manage"):
   GET    /{id}/results           summary (anonymous surveys hide small groups)
   GET    /{id}/results.csv       the same figures as a CSV file
   POST   /{id}/remind            nudge people who haven't answered (bell + email, once a day)
+  GET    /campaigns/mine         the live campaigns I may see (staff Campaigns tab)
+  (campaign pictures, videos, winners and poster ideas: see admin_campaign_media)
+  GET/POST /campaigns            list / create campaigns      GET/PUT/DELETE /campaigns/{id}      POST /campaigns/{id}/status  publish or unpublish
   GET    /templates              starter surveys            POST /from-template   new draft from a template
   GET/PUT /templates/{id}        read / edit a template (built-in ones too)    DELETE /templates/{id} delete, or restore a built-in original
   POST   /{id}/save-template     keep these questions        DELETE /templates/{id} remove a saved template
@@ -33,9 +36,10 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models.admin_user import AdminUser
 from app.models.performance import StaffProfile
-from app.models.performance_survey import Survey, SurveyInvite, SurveyReminder, SurveyResponse, SurveyTemplate
+from app.models.performance_survey import Survey, SurveyCampaign, SurveyInvite, SurveyReminder, SurveyResponse, SurveyTemplate
 from app.routers.admin_performance import my_access
-from app.services import performance_channels, survey_templates
+from app.routers.admin_campaign_media import router as _campaign_media_router
+from app.services import campaign_media as cmedia, performance_channels, survey_campaigns as camp, survey_templates
 from app.services import performance_survey as sv
 from app.services.auth import get_current_admin
 from app.services.internal_notifications import notify
@@ -180,6 +184,142 @@ def submit_survey(survey_id: str, body: SubmitBody, admin: AdminUser = Depends(g
 
 
 # ---- HR / admin ----------------------------------------------------------------------------------------------------
+
+
+# ---- campaigns (declared before "/{survey_id}" so the word "campaigns" is never read as a survey id) ------------------------------
+
+
+class CampaignBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str = Field(default="", max_length=120)
+    summary: str | None = Field(default=None, max_length=300)
+    body: str | None = Field(default=None, max_length=4000)
+    theme: str = "ember"
+    pinned: bool = False
+    notify: bool = True
+    starts_on: date | None = None
+    ends_on: date | None = None
+    audience: dict[str, Any] | None = None
+    survey_id: str | None = Field(default=None, max_length=36)
+    link_label: str | None = Field(default=None, max_length=40)
+    link_url: str | None = Field(default=None, max_length=300)
+
+
+class CampaignStatusBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    to: Literal["published", "draft"]
+
+
+def _campaign_json(db: Session, c: SurveyCampaign, staff: bool = False) -> dict[str, Any]:
+    survey = db.get(Survey, c.survey_id) if c.survey_id else None
+    return {"id": c.id, "title": c.title, "summary": c.summary, "body": c.body, "theme": c.theme, "pinned": c.pinned, "notify": c.notify,
+            "status": camp.state(c), "stored_status": c.status, "starts_on": c.starts_on.isoformat() if c.starts_on else None,
+            "ends_on": c.ends_on.isoformat() if c.ends_on else None, "audience": c.audience or {"all": True}, "survey_id": c.survey_id,
+            "survey_title": survey.title if survey else None, "link_label": c.link_label, "link_url": c.link_url,
+            "updated_at": c.updated_at.isoformat() if c.updated_at else None, **cmedia.attach(db, c, staff=staff)}
+
+
+def _campaign(db: Session, cid: str) -> SurveyCampaign:
+    c = db.get(SurveyCampaign, cid)
+    if c is None:
+        raise HTTPException(status_code=404, detail="That campaign wasn't found.")
+    return c
+
+
+@router.get("/campaigns/mine", dependencies=[my_access, take])
+def my_campaigns(admin: AdminUser = Depends(get_current_admin), db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Campaigns that are live right now and meant for me. Pinned first, then the newest."""
+    pid = _my_profile(db, admin)
+    cache: dict[str, set[str]] = {}
+    def shown(c: SurveyCampaign) -> bool:
+        s = camp.state(c)
+        return s == "live" or (s == "ended" and cmedia.in_winners_window(c) and cmedia.has_winners(db, c.id, staff=True))  # winners stay up for a while after the end date
+
+    rows = [c for c in db.query(SurveyCampaign).filter_by(status="published").all() if shown(c) and camp.sees(db, c, pid, cache)]
+    rows.sort(key=lambda c: (not c.pinned, -(c.published_at or c.created_at).timestamp()))
+    return {"items": [{**_campaign_json(db, c, staff=True), "my_survey": camp.survey_state(db, c, pid)} for c in rows]}
+
+
+@router.get("/campaigns", dependencies=[manage])
+def list_campaigns(db: Session = Depends(get_db)) -> dict[str, Any]:
+    rows = db.query(SurveyCampaign).order_by(SurveyCampaign.created_at.desc()).all()
+    return {"items": [_campaign_json(db, c) for c in rows]}
+
+
+@router.post("/campaigns", dependencies=[manage], status_code=201)
+def create_campaign(body: CampaignBody, admin: AdminUser = Depends(get_current_admin), db: Session = Depends(get_db)) -> dict[str, Any]:
+    try:
+        fields = camp.clean(db, body.model_dump())
+    except camp.CampaignError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    c = SurveyCampaign(**fields, created_by_username=admin.username)
+    db.add(c)
+    db.commit()
+    log_audit(db, admin.username, "campaign.created", "survey_campaign", c.id)
+    return _campaign_json(db, c)
+
+
+@router.get("/campaigns/{campaign_id}", dependencies=[manage])
+def get_campaign(campaign_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+    return _campaign_json(db, _campaign(db, campaign_id))
+
+
+@router.put("/campaigns/{campaign_id}", dependencies=[manage])
+def update_campaign(campaign_id: str, body: CampaignBody, admin: AdminUser = Depends(get_current_admin), db: Session = Depends(get_db)) -> dict[str, Any]:
+    c = _campaign(db, campaign_id)
+    try:
+        fields = camp.clean(db, body.model_dump())
+    except camp.CampaignError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    for k, v in fields.items():
+        setattr(c, k, v)
+    if c.status == "published":
+        try:
+            camp.ready_to_publish(c, cmedia.has_media(db, c.id))
+        except camp.CampaignError as exc:
+            db.rollback()
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    db.commit()
+    log_audit(db, admin.username, "campaign.updated", "survey_campaign", c.id)
+    return _campaign_json(db, c)
+
+
+@router.post("/campaigns/{campaign_id}/status", dependencies=[manage])
+def set_campaign_status(campaign_id: str, body: CampaignStatusBody, admin: AdminUser = Depends(get_current_admin), db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Publish (it appears on the staff Campaigns page between its dates) or take it back to a draft. The bell notification goes out once, the first time it is live."""
+    c = _campaign(db, campaign_id)
+    notified = 0
+    if body.to == "published":
+        try:
+            camp.ready_to_publish(c, cmedia.has_media(db, c.id))
+        except camp.CampaignError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        c.status = "published"
+        c.published_at = c.published_at or datetime.now(timezone.utc)
+        if c.notify and not c.notified and camp.state(c) == "live":
+            people, _ = sv.resolve_audience(db, c.audience or {"all": True})
+            for p in people:
+                notify(db, recipient_admin_id=p.admin_user_id, message=f'New campaign: "{c.title}". Open Surveys, then Campaigns, to read it.', link_path=MY_PAGE + "?tab=campaigns")
+                notified += 1
+            c.notified = True
+    else:
+        c.status = "draft"
+    db.commit()
+    log_audit(db, admin.username, "campaign.published" if body.to == "published" else "campaign.unpublished", "survey_campaign", c.id, {"notified": notified})
+    return {**_campaign_json(db, c), "notified": notified}
+
+
+@router.delete("/campaigns/{campaign_id}", dependencies=[manage])
+def delete_campaign(campaign_id: str, admin: AdminUser = Depends(get_current_admin), db: Session = Depends(get_db)) -> dict[str, str]:
+    c = _campaign(db, campaign_id)
+    cmedia.remove_all(db, c.id)  # the stored pictures and videos go too
+    db.delete(c)
+    db.commit()
+    log_audit(db, admin.username, "campaign.deleted", "survey_campaign", campaign_id)
+    return {"message": "Campaign deleted."}
+
+
+router.include_router(_campaign_media_router)  # pictures, videos, winners, poster ideas
 
 
 class FromTemplateBody(BaseModel):

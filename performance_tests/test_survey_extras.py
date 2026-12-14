@@ -146,3 +146,26 @@ def test_editing_a_custom_template(client, w):
     got["template_questions"].append({"id": "more", "type": "long_text", "text": "Anything else?"})
     r = client.put(f"{TPL}/{tid}", json={"name": "Mine renamed", "questions": got["template_questions"]}, headers=w.h["hr1"])
     assert r.status_code == 200 and r.json()["name"] == "Mine renamed"
+
+
+def test_a_role_can_be_stopped_from_taking_surveys(client, w):
+    """The "Answer staff surveys" permission: on for everyone, untick it for a role and they don't see or get surveys."""
+    P = "/api/admin/performance/permissions"
+    assert "surveys.take" in client.get("/api/admin/performance/permissions/me", headers=w.h["lo1"]).json()["capabilities"]
+    off = client.put(P, json={"role": "loan_officer", "capability": "surveys.take", "allowed": False}, headers=w.h["admin1"])
+    assert off.status_code == 200, off.text
+    assert "surveys.take" not in client.get("/api/admin/performance/permissions/me", headers=w.h["lo1"]).json()["capabilities"]
+    sid = make(client, w)
+    # not counted in the audience, not invited, and the staff pages are closed to them
+    prev = client.post(f"{B}/audience-preview", json={"audience": {"all": True}}, headers=w.h["hr1"]).json()
+    assert prev["without_login"] >= 1
+    assert client.get(f"{B}/{sid}/participation", headers=w.h["hr1"]).status_code == 200
+    open_it(client, w, sid)
+    for url in (f"{B}/mine", f"{B}/mine/count", f"{B}/mine/{sid}"):
+        assert client.get(url, headers=w.h["lo1"]).status_code == 403
+    assert answer(client, w, "lo1", sid).status_code == 403
+    # others are unaffected
+    assert client.get(f"{B}/mine/count", headers=w.h["hr1"]).status_code == 200  # another role is unaffected
+    # ticking it back restores everything
+    assert client.put(P, json={"role": "loan_officer", "capability": "surveys.take", "allowed": True}, headers=w.h["admin1"]).status_code == 200
+    assert client.get(f"{B}/mine/count", headers=w.h["lo1"]).status_code == 200
