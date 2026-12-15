@@ -707,7 +707,7 @@ class ReminderDelivery(Base):
 
 
 class Feedback360Cycle(Base):
-    """A 360 feedback round (development only: it never feeds a score, rating or PIP). draft -> open -> closed -> released."""
+    """A Colleague feedback (360°) round (development only: it never feeds a score, rating or PIP). draft -> open -> closed -> released."""
 
     __tablename__ = "feedback360_cycles"
 

@@ -200,11 +200,11 @@ Saved per-role overrides replace defaults, so adding a path to the defaults alon
 saved override. It is additive only, never duplicates, and runs once per path (recorded in `performance_config`), so
 an admin who later unticks a menu is not overruled by the next restart.
 
-## Phase 6: reminders, weekly view, 360 feedback, cascading goals, board pack
+## Phase 6: reminders, weekly view, Colleague feedback (360°), cascading goals, board pack
 
 - **6a Email/SMS reminders**: each person chooses email and/or SMS (`/notifications/prefs/me`); messages carry counts and generic wording only. One send per person, channel, kind and day (`ReminderDelivery`, no message text stored). SMS goes through Africa's Talking (`PERFORMANCE_SMS_*`). HR/admin see delivery counts in Governance.
 - **6b Weekly "who needs me"**: `GET /ops/weekly` (a manager's own team, ranked by attention reasons) and cron `POST /api/internal/performance/weekly-digest` (counts-only message).
-- **6c 360 feedback**: cycles (draft, open, closed, released) run by HR; raters are anonymous except the manager; a rater group under `min_group` (default 3) is never shown; comments are shuffled and unattributed; results are visible only after release (subject, direct manager, HR/admin).
+- **6c Colleague feedback (360°)**: cycles (draft, open, closed, released) run by HR; raters are anonymous except the manager; a rater group under `min_group` (default 3) is never shown; comments are shuffled and unattributed; results are visible only after release (subject, direct manager, HR/admin).
 - **6d Goal cascading**: company, region and branch targets per additive KPI with a live gap (balanced, still to allocate, over-allocated). HR/admin can preview a largest-remainder split and apply it (writes ordinary targets with source `cascade`, reason recorded). Append-only.
 - **6e Monthly board pack**: one A4 page of company, region and branch figures (achievement, year to date, projection, categories, strongest and weakest branches, reporting completeness, appraisal counts, cascade gap). No individual names, PIPs or appraisal content. Admin, HR and executives only. `POST /pack/generate`, `GET /pack/list`, `GET /pack/download/{id}`, `GET /pack/preview`; cron `POST /api/internal/performance/monthly-pack` (same secret header) builds last month's pack once, notifies admin/HR/executives and sends a counts-only email/SMS (no attachment; they sign in to download). Stored privately under `performance/packs/`. UI: *Board pack* page.
 - Internal cron routes are now `daily-digest`, `weekly-digest`, `monthly-pack`.

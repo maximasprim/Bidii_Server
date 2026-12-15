@@ -78,7 +78,7 @@ CAPABILITIES: tuple[Capability, ...] = (
     # --- Figures and appraisals ---
     Capability("entries.reopen", "Reopen a verified monthly figure", "Take a verified figure back to be corrected.", "Figures and appraisals", _AH, manager_scope=True),
     Capability("appraisals.reopen", "Reopen a finalised appraisal", "Take a finalised appraisal back to be corrected.", "Figures and appraisals", _AH),
-    Capability("threesixty.manage", "Run 360 feedback cycles", "Create cycles, choose who is reviewed and move a cycle along.", "Figures and appraisals", _AH),
+    Capability("threesixty.manage", "Run Colleague feedback (360°) cycles", "Create cycles, choose who is reviewed and move a cycle along.", "Figures and appraisals", _AH),
     Capability("surveys.manage", "Create and run staff surveys", "Build a survey, choose who answers, open and close it, and read the results.", "Figures and appraisals", _AH),
     # On for every role by default (so nothing changes until a box is unticked). Off for a role = no "Surveys" item in their menu and they are not invited.
     Capability("surveys.take", "Answer staff surveys", "Shows the Surveys item in the menu and lets them answer the surveys they are invited to. Untick it for a role that should not take surveys.", "Figures and appraisals", tuple(ALL_ROLES), menu="/admin/my-performance"),

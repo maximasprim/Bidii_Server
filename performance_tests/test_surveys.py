@@ -1,4 +1,4 @@
-"""Staff surveys: building, who is asked, answering once, anonymity, results and that 360 feedback is untouched."""
+"""Staff surveys: building, who is asked, answering once, anonymity, results and that Colleague feedback (360°) is untouched."""
 
 from datetime import date, timedelta
 

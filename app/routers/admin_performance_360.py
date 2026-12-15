@@ -1,5 +1,5 @@
 """
-Staff Performance - 360 feedback (Phase 6c).  Prefix /api/admin/performance/feedback360
+Staff Performance - Colleague feedback (360°) (Phase 6c).  Prefix /api/admin/performance/feedback360
 
 HR / admin:  POST /cycles   GET /cycles   GET /cycles/{id}   POST /cycles/{id}/status   POST /cycles/{id}/subjects
              DELETE /cycles/{id}/subjects/{subject_id}   GET /suggest/{profile_id}

@@ -1,4 +1,4 @@
-"""Phase 6c - 360 feedback: lifecycle, anonymity, who sees what, and that it never touches scores."""
+"""Phase 6c - Colleague feedback (360°): lifecycle, anonymity, who sees what, and that it never touches scores."""
 
 import pytest
 

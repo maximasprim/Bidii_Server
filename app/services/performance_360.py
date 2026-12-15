@@ -1,5 +1,5 @@
 """
-Phase 6c - 360 feedback for branch managers and head office. Developmental only: nothing here feeds a score, rating or PIP.
+Phase 6c - Colleague feedback (360°) for branch managers and head office. Developmental only: nothing here feeds a score, rating or PIP.
 Anonymity rules: peers, direct reports and others are shown only as a group and only when the group has at least `min_group`
 responses; their comments are shuffled and unattributed. The self and manager views are shown as such (a single manager can't be anonymous).
 Raters see only their own assignments, never who else was asked or what anyone said.
