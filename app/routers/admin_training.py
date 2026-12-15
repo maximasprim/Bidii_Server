@@ -10,7 +10,7 @@ import json
 import logging
 import uuid
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
@@ -204,6 +204,20 @@ def open_material(material_id: str, download: bool = False, db: Session = Depend
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         return {"kind": m.kind, "url": url, "file_name": m.file_name, "content_type": m.content_type, "expires_in": storage.SIGNED_URL_SECONDS, "external": False}
     return {"kind": m.kind, "url": m.external_url, "file_name": None, "content_type": None, "expires_in": None, "external": True}
+
+
+@router.get("/{material_id}/preview")
+def preview_material(material_id: str, db: Session = Depends(get_db), admin: AdminUser = Depends(get_current_admin)) -> Response:
+    """The file itself, for showing inside the page (never as a download). Same per-person check as "access"; documents and images only."""
+    m = _get(db, admin, material_id)
+    if not m.file_path or m.kind != "document":
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="There is no file to preview.")
+    try:
+        data = storage.get(m.file_path)
+    except storage.StorageError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return Response(content=data, media_type=m.content_type or "application/octet-stream",
+                    headers={"Content-Disposition": "inline", "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
 
 @router.get("/{material_id}/acknowledgments", response_model=list[AckPerson])

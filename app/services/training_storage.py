@@ -76,6 +76,16 @@ def put(path: str, data: bytes, content_type: str) -> None:
         raise StorageError("The file couldn't be saved. Please try again.") from exc
 
 
+def get(path: str) -> bytes:
+    """The stored bytes (used for the in-page preview of Word files, so the browser need not reach storage directly)."""
+    if not is_ours(path):
+        raise StorageError("Invalid storage location.")
+    try:
+        return bytes(_client().download(path))
+    except Exception as exc:
+        raise StorageError("The file couldn't be read.") from exc
+
+
 def remove(path: str | None) -> None:
     if not is_ours(path):
         return
