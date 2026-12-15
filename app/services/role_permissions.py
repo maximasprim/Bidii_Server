@@ -36,7 +36,7 @@ MENU_REGISTRY: list[tuple[str, str]] = [
     ("/admin/notifications", "Candidate Notifications"),
     ("/admin/loan-terms", "Products"),
     ("/admin/branches", "Branches"),
-    ("/admin/users", "Admin Users"),
+    ("/admin/users", "System Users"),
     ("/admin/role-permissions", "Roles & Permissions"),
     ("/admin/loan-routing", "Loan Routing"),
     ("/admin/tasks", "Tasks"),

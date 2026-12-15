@@ -17,7 +17,7 @@ ADMIN_ONLY = {"structure.edit", "orgsetup.manage", "retention.anonymise", "audit
 ADMIN_AND_HR = {
     "settings.edit", "roles.edit", "roles.jd", "levels.edit", "org.placement", "org.coverage", "org.health", "staff.manage", "targets.set",
     "targets.decide", "cascade.manage", "entries.reopen", "appraisals.reopen", "threesixty.manage", "surveys.manage", "imports.manage", "imports.history",
-    "reports.recompute", "packs.generate", "ops.data_quality", "notifications.status", "locks.manage", "governance.notice", "retention.view",
+    "staff.create_login", "reports.recompute", "packs.generate", "ops.data_quality", "notifications.status", "locks.manage", "governance.notice", "retention.view",
 }
 
 # Added later, for the Tasks page (not Staff Performance routes): off for everyone but admin. They are enforced inside the Tasks code
@@ -42,7 +42,7 @@ def audit(client, w, who):  # a route guarded by "audit.view"
 
 
 def test_the_defaults_equal_the_old_hard_coded_rules():
-    assert set(perm.BY_KEY) == ADMIN_ONLY | ADMIN_AND_HR | TASKS_TEAM | EVERYONE and len(perm.BY_KEY) == 31
+    assert set(perm.BY_KEY) == ADMIN_ONLY | ADMIN_AND_HR | TASKS_TEAM | EVERYONE and len(perm.BY_KEY) == 32
     for key in ADMIN_ONLY | TASKS_TEAM:
         assert perm.BY_KEY[key].default_roles == ("admin",)
     for key in ADMIN_AND_HR:
@@ -140,7 +140,7 @@ def test_my_permissions_follow_changes_at_once(client, db):
 def test_the_matrix_describes_every_permission_for_every_role(client, db):
     w = build_world(client, db)
     d = client.get(f"{BASE}/permissions", headers=w.h["admin1"]).json()
-    assert "admin" not in d["roles"] and "hr" in d["roles"] and "line_manager" in d["roles"] and len(d["capabilities"]) == 31
+    assert "admin" not in d["roles"] and "hr" in d["roles"] and "line_manager" in d["roles"] and len(d["capabilities"]) == 32
     cap = next(c for c in d["capabilities"] if c["key"] == "staff.manage")
     assert cap["default_roles"] == ["admin", "hr"] and cap["group"] in d["groups"] and cap["sensitive"] is False
     assert cap["cells"]["hr"] == {"allowed": True, "default": True, "overridden": False, "menu_missing": cap["cells"]["hr"]["menu_missing"], "locked": False}

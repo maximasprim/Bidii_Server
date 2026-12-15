@@ -1,7 +1,7 @@
 """
 Every login is also a staff member. This keeps the two lists in step:
 
-  * a user created from Admin Users gets a staff profile (a placeholder role, "General staff", until HR assigns the real one);
+  * a user created from System Users gets a staff profile (a placeholder role, "General staff", until HR assigns the real one);
   * a staff profile created with a login gets the login created and linked in the same step;
   * logins that already existed are backfilled at startup (idempotent).
 

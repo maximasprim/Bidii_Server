@@ -71,6 +71,7 @@ CAPABILITIES: tuple[Capability, ...] = (
     Capability("org.health", "See the organisation health check", "The checklist of gaps in the structure and set-up.", "Organisation", _AH),
     # --- Staff and targets ---
     Capability("staff.manage", "Add and edit staff profiles", "Create a staff profile or change one, and link it to a login.", "Staff and targets", _AH, manager_scope=True),
+    Capability("staff.create_login", "Create a dashboard login for a staff member", "While adding or editing a staff profile, also create the person's login (username and temporary password). Never an administrator login, and never a login as powerful as HR.", "Staff and targets", _AH, sensitive=True),
     Capability("targets.set", "Set staff targets", "Set a person's targets, or many at once.", "Staff and targets", _AH, manager_scope=True),
     Capability("targets.decide", "Approve or decline target change requests", "Decide the requests managers send in to change a target.", "Staff and targets", _AH, manager_scope=True),
     Capability("cascade.manage", "Cascade goals down the structure", "Set organisation targets and apply the proposed split to units and people.", "Staff and targets", _AH),
@@ -183,3 +184,18 @@ def needs(key: str, org_wide: bool = False):
 
     dependency.capability = key  # type: ignore[attr-defined]  - lets a test confirm every permission is enforced somewhere
     return Depends(dependency)
+
+
+# Roles a non-administrator may NOT hand out through "Create a dashboard login": anything that can itself manage staff, create logins or edit roles.
+_LOGIN_RISKY = ("staff.manage", "staff.create_login", "roles.edit", "settings.edit")
+
+
+def assignable_login_roles(db: Session, actor_role: str) -> list[str]:
+    """The roles this person may give to a login they create. An administrator: every role except administrator
+    (administrator logins are made from Admin Users). Anyone else: only roles that are not themselves able to manage staff or logins."""
+    from app.services import access_roles
+
+    roles = [r for r in access_roles.configurable_roles(db) if r != ADMIN]
+    if actor_role == ADMIN:
+        return roles
+    return [r for r in roles if r != "hr" and not (effective_for_role(db, r) & set(_LOGIN_RISKY))]

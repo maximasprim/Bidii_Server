@@ -36,7 +36,7 @@ SKIP = re.compile(
 SENSITIVE_READ = re.compile(r"export|download|/cv\b|/pdf\b|/docx\b|\.xlsx|\.csv", re.IGNORECASE)
 
 AREA_LABELS = {
-    "users": "Admin users", "loan-applications": "Loan applications", "career-applications": "Career applications", "contacts": "Contact messages",
+    "users": "System users", "loan-applications": "Loan applications", "career-applications": "Career applications", "contacts": "Contact messages",
     "news": "News articles", "jobs": "Job listings", "notifications": "Candidate notifications", "loan-tiers": "Products", "loan-terms": "Products",
     "branches": "Branches", "role-permissions": "Roles & permissions", "access-roles": "Roles & permissions", "loan-routing": "Loan routing",
     "tasks": "Tasks", "training": "Training", "ats": "Candidate screening", "performance": "Staff performance", "auth": "Sign-in",

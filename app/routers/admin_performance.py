@@ -25,7 +25,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
@@ -781,8 +781,34 @@ def _limited_update(scope: PerformanceScope, profile: StaffProfile, changes: dic
         raise HTTPException(status_code=403, detail="The manager must be you or someone in your team.")
 
 
+def _make_login(db: Session, request: Request | None, actor: AdminUser, login: Any, *, who: str) -> AdminUser:
+    """Creates the dashboard login that goes with a staff profile. Needs "staff.create_login"; the rules below keep it from being a way to gain power."""
+    from app.services import audit_trail
+    from app.services.auth import hash_password
+
+    if not perm.has_capability(db, actor.role, "staff.create_login"):
+        raise HTTPException(status_code=403, detail="You don't have permission to create a login.")
+    if login.role not in perm.assignable_login_roles(db, actor.role):
+        raise HTTPException(status_code=422, detail="You can't give that role. Choose another, or ask an administrator.")
+    if db.query(AdminUser).filter(AdminUser.username == login.username).first():
+        raise HTTPException(status_code=409, detail=f'A login with username "{login.username}" already exists.')
+    user = AdminUser(username=login.username, password_hash=hash_password(login.password), role=login.role, email=login.email)
+    db.add(user)
+    db.flush()
+    audit_trail.log_event(db, request, action="create", area="users", actor=actor, entity_id=user.id,
+                          summary=f"Created login {user.username!r} with role {user.role} for staff member {who}", status_code=201,
+                          details={"username": user.username, "role": user.role, "via": "staff profile"})
+    return user
+
+
+@router.get("/staff-login-roles", dependencies=[needs("staff.create_login")])
+def staff_login_roles(db: Session = Depends(get_db), current_admin: AdminUser = Depends(get_current_admin)):
+    """The roles this person may give to a login they create (for the staff form's drop-down)."""
+    return {"items": [{"key": r, "label": access_roles.role_label(db, r)} for r in perm.assignable_login_roles(db, current_admin.role)]}
+
+
 @router.post("/staff", response_model=StaffProfileWriteResponse, status_code=201, dependencies=[needs("staff.manage")])
-def create_staff(payload: StaffProfileCreate, db: Session = Depends(get_db), current_admin: AdminUser = Depends(get_current_admin)):
+def create_staff(payload: StaffProfileCreate, request: Request, db: Session = Depends(get_db), current_admin: AdminUser = Depends(get_current_admin)):
     scope = get_performance_scope(current_admin, db)
     if payload.is_executive and not scope.is_admin:
         raise HTTPException(status_code=403, detail="Only an administrator can grant the executive view.")
@@ -794,23 +820,9 @@ def create_staff(payload: StaffProfileCreate, db: Session = Depends(get_db), cur
     _validate_level(db, payload.level_id, payload.performance_role_id)
     data = payload.model_dump(exclude={"login"})
     if payload.login is not None:
-        if not scope.is_admin:
-            raise HTTPException(status_code=403, detail="Only an administrator can create a login.")
         if payload.admin_user_id:
             raise HTTPException(status_code=422, detail="Choose an existing login or create a new one, not both.")
-        from app.services.auth import hash_password
-        from app.services import access_roles
-
-        # administrator logins are made from Admin Users; any other built-in or custom role is fine
-        valid = payload.login.role != "admin" and access_roles.is_known_role(db, payload.login.role)
-        if not valid:
-            raise HTTPException(status_code=422, detail="That isn't a valid role.")
-        if db.query(AdminUser).filter(AdminUser.username == payload.login.username).first():
-            raise HTTPException(status_code=409, detail=f'A login with username "{payload.login.username}" already exists.')
-        new_user = AdminUser(username=payload.login.username, password_hash=hash_password(payload.login.password), role=payload.login.role, email=payload.login.email)
-        db.add(new_user)
-        db.flush()
-        data["admin_user_id"] = new_user.id
+        data["admin_user_id"] = _make_login(db, request, current_admin, payload.login, who=payload.full_name).id
     profile = StaffProfile(**data)
     db.add(profile)
     db.flush()
@@ -822,11 +834,15 @@ def create_staff(payload: StaffProfileCreate, db: Session = Depends(get_db), cur
 
 
 @router.patch("/staff/{profile_id}", response_model=StaffProfileWriteResponse, dependencies=[needs("staff.manage")])
-def update_staff(profile_id: str, payload: StaffProfileUpdate, db: Session = Depends(get_db), current_admin: AdminUser = Depends(get_current_admin)):
+def update_staff(profile_id: str, payload: StaffProfileUpdate, request: Request, db: Session = Depends(get_db), current_admin: AdminUser = Depends(get_current_admin)):
     scope = get_performance_scope(current_admin, db)
     profile = _profile_in_scope(db, scope, profile_id)
     changes = payload.model_dump(exclude_unset=True)
     reason = changes.pop("change_reason", None)
+    new_login = payload.login
+    changes.pop("login", None)
+    if new_login is not None and perm.is_limited(db, current_admin, "staff.manage"):
+        raise HTTPException(status_code=403, detail="Linking or creating a login needs HR or an administrator.")
     if perm.is_limited(db, current_admin, "staff.manage"):
         _limited_update(scope, profile, changes)
     for required in ("performance_role_id", "full_name", "status", "is_executive", "is_active"):
@@ -850,6 +866,10 @@ def update_staff(profile_id: str, payload: StaffProfileUpdate, db: Session = Dep
     if "level_id" not in changes and new_role != profile.performance_role_id:
         changes["level_id"] = None
     _validate_level(db, changes.get("level_id", profile.level_id), new_role)
+    if new_login is not None:
+        if profile.admin_user_id or changes.get("admin_user_id"):
+            raise HTTPException(status_code=422, detail="This person already has a login.")
+        changes["admin_user_id"] = _make_login(db, request, current_admin, new_login, who=profile.full_name).id
     before = (profile.unit_id, profile.manager_id, profile.performance_role_id)
     for field, value in changes.items():
         setattr(profile, field, value)

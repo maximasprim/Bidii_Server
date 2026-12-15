@@ -220,7 +220,7 @@ class UnitRegionAssign(BaseModel):
 
 
 class NewLogin(BaseModel):
-    """Create the dashboard login together with the staff profile (administrators only)."""
+    """Create the dashboard login together with the staff profile (needs the "staff.create_login" permission)."""
 
     model_config = ConfigDict(extra="forbid")
     username: str = Field(min_length=3, max_length=100)
@@ -259,6 +259,8 @@ class StaffProfileUpdate(BaseModel):
     status: StaffStatus | None = None
     is_executive: bool | None = None
     is_active: bool | None = None
+    # Create the login for someone who has none yet (needs the "staff.create_login" permission).
+    login: NewLogin | None = None
     # Why a unit/manager/role changed (kept in the assignment history).
     change_reason: str | None = Field(default=None, max_length=200)
 

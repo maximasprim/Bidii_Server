@@ -88,7 +88,7 @@ def _read(role: str, menus: list[str], is_default: bool, custom: AccessRole | No
 def list_roles(db: Session = Depends(get_db), current_admin: AdminUser = Depends(get_current_admin)) -> RoleCatalogResponse:
     """
     Every selectable role with its display name - built-in and custom. Any signed-in admin may read it (it is only
-    names, and pages such as Training show a role's name). Powers the Admin Users role dropdown.
+    names, and pages such as Training show a role's name). Powers the System Users role dropdown.
     """
     return RoleCatalogResponse(items=[RoleCatalogItem(**item) for item in access_roles.role_catalog(db)])
 

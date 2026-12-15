@@ -59,7 +59,7 @@ class RolePermissionUpdateResponse(BaseModel):
 
 
 class RoleCatalogItem(BaseModel):
-    """One selectable role (for the Admin Users dropdown and for showing role names)."""
+    """One selectable role (for the System Users dropdown and for showing role names)."""
 
     key: str
     label: str
