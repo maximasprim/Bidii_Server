@@ -6,7 +6,7 @@ from decimal import Decimal as D
 import pytest
 
 import app.routers.admin_performance_cascade as cr
-from app.models.performance import CascadeTarget, PerformanceAuditLog, PerformanceTarget
+from app.models.performance import CascadeTarget, PerformanceAuditLog, PerformanceTarget, PerformanceUnit, Region, UnitRegionLink
 from app.services import performance_cascade as pc
 from app.services.performance_targets import set_target
 from performance_tests.org import build_world
@@ -64,6 +64,20 @@ def test_kpis_and_tree_show_the_gap_at_every_level(client, w):
     # a change at the top shows up straight away, nothing else was touched
     put(client, w, "company", 1200000)
     assert tree(client, w).json()["company"]["gap"] == 300000
+
+
+def test_region_with_no_eligible_staff_still_shows_and_can_take_a_target(client, db, w):
+    """A region whose units have nobody on this KPI (e.g. head office / back office) must not vanish from the tree."""
+    hq, back = Region(name="HQ Region"), PerformanceUnit(name="Back Office", kind="team")
+    db.add_all([hq, back])
+    db.flush()
+    db.add(UnitRegionLink(unit_id=back.id, region_id=hq.id, effective_from=date(2025, 1, 1)))
+    db.commit()
+    t = tree(client, w).json()
+    r = next(x for x in t["regions"] if x["name"] == "HQ Region")
+    assert r["units"] == [] and r["units_without_eligible_staff"] == 1 and r["state"] == "no_target"
+    assert put(client, w, "region", 50000, hq.id).json() == {"changed": True}
+    assert next(x for x in tree(client, w).json()["regions"] if x["name"] == "HQ Region")["target"] == 50000
 
 
 def test_proposal_and_apply_write_ordinary_targets(client, db, w):

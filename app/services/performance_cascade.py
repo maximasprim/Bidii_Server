@@ -139,10 +139,12 @@ def tree(db: Session, scope: PerformanceScope, kpi: str, month: date) -> dict[st
             if not ppl and uid not in unit_vals:
                 continue
             units_out.append({"unit_id": uid, "name": unit_names.get(uid), "target": _f(unit_vals.get(uid)), "individuals_total": _f(ind), "people_without_target": sum(1 for x in ppl if x["target"] is None), "people": ppl, **_gap(unit_vals.get(uid), ind)})
-        if not units_out and rid not in region_vals:
+        # A real region always shows, even when none of its units has staff on this KPI: otherwise it can't be given a target and the
+        # company total can never balance against the regions. Only the catch-all "not in a region" bucket is hidden when empty.
+        if not units_out and rid not in region_vals and rid == "none":
             continue
         child_sum = sum((unit_vals.get(u["unit_id"], Decimal(0)) for u in units_out), Decimal(0))
-        regions_out.append({"region_id": None if rid == "none" else rid, "name": region_names.get(rid, "Not in a region"), "target": _f(region_vals.get(rid)), "units_total": _f(child_sum), "units": units_out, **_gap(region_vals.get(rid), child_sum)})
+        regions_out.append({"region_id": None if rid == "none" else rid, "name": region_names.get(rid, "Not in a region"), "target": _f(region_vals.get(rid)), "units_total": _f(child_sum), "units": units_out, "units_without_eligible_staff": len(by_region[rid]) - len(units_out) if full or rid in scope.managed_region_ids else 0, **_gap(region_vals.get(rid), child_sum)})
     region_sum = sum((region_vals.get(r["region_id"], Decimal(0)) for r in regions_out if r["region_id"]), Decimal(0))
     return {"kpi": kpi, "month": first_of_month(month).isoformat(), "company": {"target": _f(company), "regions_total": _f(region_sum), **_gap(company, region_sum)} if full else None,
             "regions": regions_out, "note": "Gap = what the level above holds minus what has been given to the level below. Positive: still to allocate. Negative: over-allocated."}
