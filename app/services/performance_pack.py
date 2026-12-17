@@ -116,57 +116,219 @@ def _n(v: Any, d: int = 0) -> str:
 
 
 def render_pdf(d: dict[str, Any]) -> bytes:
+    """One presentable A4 page (two if there are many regions): header band, headline tiles, bars for regions and branches."""
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
-    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+    from reportlab.platypus import Flowable, KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
-    ink, soft, rule = colors.HexColor("#14213d"), colors.HexColor("#5b6779"), colors.HexColor("#d7dde6")
+    navy, blue, light = colors.HexColor("#0B2A4A"), colors.HexColor("#1B4A79"), colors.HexColor("#6F9BC4")
+    ember, ember_d, ember_bg = colors.HexColor("#F4801F"), colors.HexColor("#DB6A0E"), colors.HexColor("#FDE8D3")
+    ink, soft, rule = colors.HexColor("#1B2430"), colors.HexColor("#647084"), colors.HexColor("#E3DDD3")
+    mist, track, green, red = colors.HexColor("#F7F5F2"), colors.HexColor("#E9E4DB"), colors.HexColor("#15803D"), colors.HexColor("#B91C1C")
+    slices = [blue, light, colors.HexColor("#F79A4C"), ember_d, soft, navy]  # good to poor
+    PAGE_W, MARGIN, GAP = A4[0], 34, 10
+    W = PAGE_W - 2 * MARGIN
+
     ss = getSampleStyleSheet()
-    h1 = ParagraphStyle("h1", parent=ss["Title"], fontSize=17, leading=20, alignment=0, textColor=ink, spaceAfter=2)
-    sub = ParagraphStyle("sub", parent=ss["Normal"], fontSize=8.5, textColor=soft, leading=11)
-    h2 = ParagraphStyle("h2", parent=ss["Heading3"], fontSize=10, leading=12, textColor=ink, spaceBefore=8, spaceAfter=3)
-    small = ParagraphStyle("small", parent=ss["Normal"], fontSize=7.5, leading=9.5, textColor=soft)
-    buf = io.BytesIO()
-    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=34, rightMargin=34, topMargin=30, bottomMargin=28, title=f"Bidii Credit staff performance, {d['label']}")
+    body = ParagraphStyle("body", parent=ss["Normal"], fontName="Helvetica", fontSize=8.5, leading=11.5, textColor=ink)
+    soft_s = ParagraphStyle("soft", parent=body, fontSize=7.5, leading=10, textColor=soft)
+    h3 = ParagraphStyle("h3", parent=body, fontName="Helvetica-Bold", fontSize=10.5, leading=13, textColor=ink)
+    right = ParagraphStyle("right", parent=body, alignment=2)
 
-    def tbl(rows, widths, header=True):
-        t = Table(rows, colWidths=widths)
-        st = [("FONTSIZE", (0, 0), (-1, -1), 8.5), ("TEXTCOLOR", (0, 0), (-1, -1), ink), ("LINEBELOW", (0, 0), (-1, -1), 0.25, rule), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3)]
-        if header:
-            st += [("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"), ("TEXTCOLOR", (0, 0), (-1, 0), soft)]
-        t.setStyle(TableStyle(st))
+    def pct(v: Any, dp: int = 1) -> str:
+        return "n/a" if v is None else f"{v:.{dp}f}%"
+
+    def clamp(v: Any) -> float:
+        return max(0.0, min(100.0, float(v or 0)))
+
+    class Tile(Flowable):
+        def __init__(self, w: float, title: str, value: str, sub: str, p: Any = None, sub_color: Any = soft) -> None:
+            super().__init__()
+            self.w, self.h, self.title, self.value, self.sub, self.p, self.sub_color = w, 78, title, value, sub, p, sub_color
+
+        def wrap(self, *_a: Any) -> tuple[float, float]:
+            return self.w, self.h
+
+        def draw(self) -> None:
+            c = self.canv
+            c.setFillColor(colors.white); c.setStrokeColor(rule); c.setLineWidth(0.7)
+            c.roundRect(0, 0, self.w, self.h, 7, fill=1, stroke=1)
+            c.setFillColor(soft); c.setFont("Helvetica-Bold", 6.8)
+            c.drawString(10, self.h - 15, self.title.upper())
+            c.setFillColor(ink); c.setFont("Helvetica-Bold", 21)
+            c.drawString(10, self.h - 41, self.value)
+            if self.p is not None:
+                c.setFillColor(track); c.roundRect(10, 22, self.w - 20, 4.5, 2.2, fill=1, stroke=0)
+                if clamp(self.p) > 0:
+                    c.setFillColor(blue); c.roundRect(10, 22, max(4.5, (self.w - 20) * clamp(self.p) / 100), 4.5, 2.2, fill=1, stroke=0)
+            c.setFillColor(self.sub_color); c.setFont("Helvetica", 7.2)
+            c.drawString(10, 9, self.sub)
+
+    class BarRow(Flowable):
+        def __init__(self, w: float, label: str, value: Any, suffix: str, color: Any = blue, tag: str = "") -> None:
+            super().__init__()
+            self.w, self.h, self.label, self.value, self.suffix, self.color, self.tag = w, 25, label, value, suffix, color, tag
+
+        def wrap(self, *_a: Any) -> tuple[float, float]:
+            return self.w, self.h
+
+        def draw(self) -> None:
+            c = self.canv
+            c.setFillColor(ink); c.setFont("Helvetica-Bold", 8.6)
+            c.drawString(0, self.h - 9, self.label)
+            if self.tag:
+                x = stringWidth(self.label, "Helvetica-Bold", 8.6) + 6
+                c.setFillColor(soft); c.setFont("Helvetica", 6.8); c.drawString(x, self.h - 9, self.tag)
+            val = pct(self.value)
+            c.setFont("Helvetica", 7.6); sw = stringWidth(self.suffix, "Helvetica", 7.6)
+            c.setFillColor(soft); c.drawRightString(self.w, self.h - 9, self.suffix)
+            c.setFillColor(ink); c.setFont("Helvetica-Bold", 8.6)
+            c.drawRightString(self.w - sw - 4, self.h - 9, val)
+            c.setFillColor(track); c.roundRect(0, 4, self.w, 5, 2.5, fill=1, stroke=0)
+            if self.value is not None and clamp(self.value) > 0:
+                c.setFillColor(self.color); c.roundRect(0, 4, max(5, self.w * clamp(self.value) / 100), 5, 2.5, fill=1, stroke=0)
+
+    class StackBar(Flowable):
+        def __init__(self, w: float, parts: list[tuple[int, Any]]) -> None:
+            super().__init__()
+            self.w, self.h, self.parts = w, 11, parts
+
+        def wrap(self, *_a: Any) -> tuple[float, float]:
+            return self.w, self.h
+
+        def draw(self) -> None:
+            c, total, x = self.canv, sum(n for n, _ in self.parts) or 1, 0.0
+            c.saveState()
+            p = c.beginPath(); p.roundRect(0, 0, self.w, self.h, 5.5); c.clipPath(p, stroke=0, fill=0)
+            for n, col in self.parts:
+                if n > 0:
+                    seg = self.w * n / total
+                    c.setFillColor(col); c.rect(x, 0, seg, self.h, fill=1, stroke=0); x += seg
+            c.restoreState()
+
+    class LegendRow(Flowable):
+        def __init__(self, w: float, color: Any, label: str, count: int, share: Any) -> None:
+            super().__init__()
+            self.w, self.h, self.color, self.label, self.count, self.share = w, 16, color, label, count, share
+
+        def wrap(self, *_a: Any) -> tuple[float, float]:
+            return self.w, self.h
+
+        def draw(self) -> None:
+            c = self.canv
+            c.setFillColor(self.color); c.circle(4, 6, 3.2, fill=1, stroke=0)
+            c.setFillColor(ink); c.setFont("Helvetica", 8.5); c.drawString(14, 3, self.label)
+            sh = "-" if self.share is None else f"{self.share}%"
+            c.setFillColor(soft); c.setFont("Helvetica", 8.5); c.drawRightString(self.w, 3, sh)
+            c.setFillColor(ink); c.setFont("Helvetica-Bold", 8.5); c.drawRightString(self.w - stringWidth(sh, "Helvetica", 8.5) - 22, 3, str(self.count))
+            c.setStrokeColor(rule); c.setLineWidth(0.4); c.line(0, 0, self.w, 0)
+
+    def card(width: float, title: str, hint: str, items: list[Any]) -> Table:
+        inner = [Paragraph(escape(title), h3), Paragraph(escape(hint), soft_s), Spacer(1, 7)] + items
+        t = Table([[inner]], colWidths=[width])
+        t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), mist), ("LEFTPADDING", (0, 0), (-1, -1), 11), ("RIGHTPADDING", (0, 0), (-1, -1), 11), ("TOPPADDING", (0, 0), (-1, -1), 10), ("BOTTOMPADDING", (0, 0), (-1, -1), 8), ("VALIGN", (0, 0), (-1, -1), "TOP")]))
         return t
 
-    m, y = d["month_result"], d["ytd"]
+    def two(left: Any, right_: Any) -> Table:
+        t = Table([[left, "", right_]], colWidths=[(W - GAP) / 2, GAP, (W - GAP) / 2])
+        t.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0)]))
+        return t
+
+    def two_cols(left: list[Any], right_: list[Any]) -> Table:
+        t = Table([[left, right_]], colWidths=[(W - 22 - 14) / 2, (W - 22 - 14) / 2])
+        t.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (0, 0), 0), ("RIGHTPADDING", (0, 0), (0, 0), 14), ("LEFTPADDING", (1, 0), (1, 0), 0), ("RIGHTPADDING", (1, 0), (1, 0), 0), ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0)]))
+        return t
+
+    half = (W - GAP) / 2
+    inner_w = half - 22
+    m, y, comp = d["month_result"], d["ytd"], d["completeness"]
     delta = None if d["previous_month_pct"] is None or m["achievement_pct"] is None else round(m["achievement_pct"] - d["previous_month_pct"], 1)
-    tiles = [[Paragraph(f"<font size=8 color='#5b6779'>{escape(t)}</font><br/><font size=17><b>{escape(v)}</b></font><br/><font size=7.5 color='#5b6779'>{escape(s)}</font>", ss["Normal"]) for t, v, s in (
-        (f"{d['label']} achievement", f"{_n(m['achievement_pct'], 1)}%", ("no change" if delta == 0 else f"{delta:+.1f} pts vs last month") if delta is not None else "no previous month"),
-        ("Year to date", f"{_n(y['achievement_pct'], 1)}%", f"{_n(y['actual'])} of {_n(y['target'])}"),
-        ("Year-end projection", f"{_n(d['year_end']['projected_pct'], 1)}%" if d["year_end"]["available"] else "-", "of annual target (indicative)" if d["year_end"]["available"] else "needs 3+ scored months"),
-        ("Results reported", f"{_n(d['completeness']['pct'], 0)}%" if d["completeness"]["pct"] is not None else "-", f"{d['completeness']['reported']} of {d['completeness']['expected']} staff"),
-    )]]
-    tt = Table(tiles, colWidths=[127] * 4)
-    tt.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.5, rule), ("INNERGRID", (0, 0), (-1, -1), 0.5, rule), ("VALIGN", (0, 0), (-1, -1), "TOP"), ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]))
-    story: list[Any] = [Paragraph("Staff performance: monthly board pack", h1), Paragraph(escape(f"{d['label']} · {d['headline']} · {m['scored_people']} people scored of {d['headcount']} · generated {d['generated_on']}"), sub), Spacer(1, 8), tt]
-    story += [Paragraph("Where people landed this month", h2), tbl([["Category", "People", "Share"]] + [[c["label"], str(c["count"]), "-" if c["share_pct"] is None else f"{c['share_pct']}%"] for c in d["categories"]], [230, 80, 80])]
-    if d["regions"]:
-        story += [Paragraph("Regions", h2), tbl([["Region", "Achievement", "People"]] + [[r["name"], f"{_n(r['achievement_pct'], 1)}%", str(r["people"])] for r in d["regions"]], [230, 100, 80])]
+    if delta is None:
+        dsub, dcol = "No previous month to compare", soft
+    elif delta == 0:
+        dsub, dcol = "No change vs last month", soft
+    else:
+        dsub, dcol = f"{'+' if delta > 0 else '-'}{abs(delta):.1f} pts vs last month", (green if delta > 0 else red)
 
-    def branch_rows(rows):
-        return [[b["name"] or "", f"{_n(b['achievement_pct'], 1)}%", f"{b['people']}" + (" (small)" if b["small_unit"] else "")] for b in rows]
+    # ---- header band ----
+    head = Table([[Paragraph("<font color='white' size=17><b>Staff performance: monthly board pack</b></font>", ParagraphStyle("t", parent=body, leading=22)), Paragraph("<font color='#F79A4C' size=10><b>Bidii Credit</b></font>", right)],
+                  [Paragraph(f"<font color='#C9D6E6' size=8.5>{escape(d['label'])} &nbsp;·&nbsp; {escape(d['headline'])} &nbsp;·&nbsp; {m['scored_people']} of {d['headcount']} people scored &nbsp;·&nbsp; generated {escape(d['generated_on'])}</font>", body), ""]], colWidths=[W - 90, 90])
+    head.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), navy), ("SPAN", (0, 1), (1, 1)), ("LEFTPADDING", (0, 0), (-1, -1), 14), ("RIGHTPADDING", (0, 0), (-1, -1), 14), ("TOPPADDING", (0, 0), (-1, 0), 15), ("BOTTOMPADDING", (0, 0), (-1, 0), 4), ("TOPPADDING", (0, 1), (-1, 1), 5), ("BOTTOMPADDING", (0, 1), (-1, 1), 14), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("LINEBELOW", (0, 1), (-1, 1), 3, ember)]))
+    story: list[Any] = [head, Spacer(1, 12)]
 
-    if d["top_branches"]:
-        story += [Paragraph("Branches: strongest", h2), tbl([["Branch", "Achievement", "People"]] + branch_rows(d["top_branches"]), [230, 100, 80])]
-    if d["bottom_branches"]:
-        story += [Paragraph("Branches: needing support", h2), tbl([["Branch", "Achievement", "People"]] + branch_rows(d["bottom_branches"]), [230, 100, 80])]
+    if m["achievement_pct"] is None and (comp["pct"] or 0) == 0:
+        n = Table([[Paragraph(escape(f"No verified results for {d['label']} yet, so achievement shows n/a. Figures fill in as results are entered and verified."), body)]], colWidths=[W])
+        n.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), ember_bg), ("LEFTPADDING", (0, 0), (-1, -1), 10), ("TOPPADDING", (0, 0), (-1, -1), 7), ("BOTTOMPADDING", (0, 0), (-1, -1), 7)]))
+        story += [n, Spacer(1, 10)]
+
+    # ---- headline tiles ----
+    tw = (W - 3 * 8) / 4
+    ye = d["year_end"]
+    tiles = Table([[Tile(tw, f"{d['label']} achievement", pct(m["achievement_pct"]), dsub, m["achievement_pct"], dcol), "",
+                    Tile(tw, "Year to date", pct(y["achievement_pct"]), f"{y['actual']:,.0f} of {y['target']:,.0f}", y["achievement_pct"]), "",
+                    Tile(tw, "Year-end projection", pct(ye["projected_pct"]) if ye["available"] else "n/a", "Of annual target (indicative)" if ye["available"] else "Needs 3+ scored months", ye["projected_pct"] if ye["available"] else None), "",
+                    Tile(tw, "Results reported", pct(comp["pct"], 0) if comp["pct"] is not None else "n/a", f"{comp['reported']} of {comp['expected']} staff", comp["pct"])]], colWidths=[tw, 8, tw, 8, tw, 8, tw])
+    tiles.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0)]))
+    story += [tiles, Spacer(1, 10)]
+
+    # ---- regions + categories ----
+    reg_items: list[Any] = []
+    if d["regions"] and all(r["name"] == "Not in a region" for r in d["regions"]):
+        reg_items.append(Paragraph(escape(f"Staff aren't assigned to a region for {d['label']}, so everyone sits in one group."), soft_s)); reg_items.append(Spacer(1, 5))
+    reg_items += [BarRow(inner_w, r["name"], r["achievement_pct"], f"· {r['people']} people") for r in d["regions"]] or [Paragraph("No regional figures for this month.", soft_s)]
+    total = sum(c["count"] for c in d["categories"])
+    cat_items: list[Any] = []
+    if total:
+        cat_items.append(StackBar(inner_w, [(c["count"], slices[i % len(slices)]) for i, c in enumerate(d["categories"])])); cat_items.append(Spacer(1, 8))
+        cat_items += [LegendRow(inner_w, slices[i % len(slices)], c["label"], c["count"], c["share_pct"]) for i, c in enumerate(d["categories"])]
+    else:
+        cat_items.append(Paragraph("Nobody has been scored for this month yet.", soft_s))
+    story += [two(card(half, "Regions", "Achievement by region, with the people it covers.", reg_items), card(half, "Where people landed", "Share of scored people in each performance category.", cat_items)), Spacer(1, 10)]
+
+    # ---- branches ----
+    def branch_items(rows: list[dict[str, Any]], color: Any) -> list[Any]:
+        return [BarRow(inner_w, b["name"] or "", b["achievement_pct"], f"· {b['people']} people", color, "small team" if b["small_unit"] else "") for b in rows] or [Paragraph("Not enough branches with results to rank yet.", soft_s)]
+
+    story += [two(card(half, "Branches: strongest", "Highest achievement this month.", branch_items(d["top_branches"], blue)), card(half, "Branches: needing support", "Lowest achievement this month.", branch_items(d["bottom_branches"], ember))), Spacer(1, 10)]
+
+    # ---- appraisals + targets ----
     a = d["appraisals"]
-    story += [Paragraph("Appraisals and targets", h2), Paragraph(escape(f"Appraisals for {a['quarter']}: {a.get('finalised', 0)} finalised, {a.get('in_review', 0)} in review, {a.get('draft', 0)} in draft."), ss["Normal"])]
-    if d["cascade"]:
-        c = d["cascade"]
-        story.append(Paragraph(escape(f"{c['kpi']} target: company {_n(c['company_target'])}; allocated to regions {_n(c['allocated_to_regions'])}; " + ("fully allocated." if abs(c["gap"]) < 1 else f"{_n(abs(c['gap']))} still to allocate." if c["gap"] > 0 else f"over-allocated by {_n(abs(c['gap']))}.")), ss["Normal"]))
-    story += [Spacer(1, 8), Paragraph(escape(" ".join(d["notes"]) + " Confidential: company and branch totals only; no individual is named."), small)]
-    doc.build(story)
+    boxes = Table([[Paragraph(f"<font size=17><b>{a.get(k, 0)}</b></font><br/><font size=7.2 color='#647084'>{lab}</font>", ParagraphStyle("c", parent=body, alignment=1, leading=19)) for k, lab in (("finalised", "Finalised"), ("in_review", "In review"), ("draft", "Draft"))]], colWidths=[inner_w / 3] * 3)
+    boxes.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), colors.white), ("INNERGRID", (0, 0), (-1, -1), 4, mist), ("BOX", (0, 0), (-1, -1), 4, mist), ("TOPPADDING", (0, 0), (-1, -1), 7), ("BOTTOMPADDING", (0, 0), (-1, -1), 7), ("VALIGN", (0, 0), (-1, -1), "MIDDLE")]))
+    cs = d["cascade"]
+    if cs:
+        share = 100 * cs["allocated_to_regions"] / cs["company_target"] if cs["company_target"] else None
+        status = "Fully allocated." if abs(cs["gap"]) < 1 else (f"{cs['gap']:,.0f} still to allocate." if cs["gap"] > 0 else f"Over-allocated by {abs(cs['gap']):,.0f}.")
+        tgt_items: list[Any] = [BarRow(inner_w, f"{cs['kpi']}", share, f"· {cs['allocated_to_regions']:,.0f} of {cs['company_target']:,.0f}", ember if cs["gap"] < 0 else blue), Paragraph(escape(status), soft_s)]
+    else:
+        tgt_items = [Paragraph("No company target has been set for this month yet.", soft_s)]
+    story += [KeepTogether([two(card(half, f"Appraisals · {a['quarter']}", "Counts only. No appraisal content appears here.", [boxes]), card(half, "Target allocation", "Company target given out to regions.", tgt_items))])]
+    guide = [Paragraph(f"<b>{t}</b> &nbsp;{escape(x)}", ParagraphStyle("g", parent=soft_s, textColor=ink, leading=11)) for t, x in (
+        ("Achievement", "is the share of the month's target actually delivered. 100% means the target was met."),
+        ("Year to date", "adds up the same measure from the start of the financial year."),
+        ("Year-end projection", "is a rough forecast of where the year will finish at the current pace.")
+    )]
+    guide2 = [Paragraph(f"<b>{t}</b> &nbsp;{escape(x)}", ParagraphStyle("g2", parent=soft_s, textColor=ink, leading=11)) for t, x in (
+        ("Results reported", "is the share of staff whose results are entered and verified. When it is low, the other figures are incomplete."),
+        ("Small team", "marks a branch with very few people, where one person can swing the ranking."),
+        ("Target allocation", "shows how much of the company target has been handed down to regions.")
+    )]
+    story += [Spacer(1, 10), KeepTogether([card(W, "How to read this pack", "Plain-language meaning of each figure.", [two_cols(guide, guide2)])])]
+    story += [Spacer(1, 8), Paragraph(escape(" ".join(d["notes"])), soft_s)]
+
+    def footer(canvas: Any, doc_: Any) -> None:
+        canvas.saveState()
+        canvas.setStrokeColor(rule); canvas.setLineWidth(0.6); canvas.line(MARGIN, 30, PAGE_W - MARGIN, 30)
+        canvas.setFillColor(soft); canvas.setFont("Helvetica", 7)
+        canvas.drawString(MARGIN, 19, "Confidential. Company, region and branch totals only.")
+        canvas.drawRightString(PAGE_W - MARGIN, 19, f"Bidii Credit · {d['label']} · Page {doc_.page}")
+        canvas.restoreState()
+
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=MARGIN, rightMargin=MARGIN, topMargin=MARGIN, bottomMargin=42, title=f"Bidii Credit staff performance, {d['label']}", author="Bidii Credit")
+    doc.build(story, onFirstPage=footer, onLaterPages=footer)
     return buf.getvalue()
 
 
