@@ -91,6 +91,7 @@ from app.schemas.performance import (
     UnitWriteResponse,
 )
 from app.services import performance_scales
+from app.services import performance_targets as tg
 from app.services.auth import get_current_admin, require_roles
 from app.services.performance_config import (
     RESTRICTED_ACTION_TYPES,
@@ -827,10 +828,13 @@ def create_staff(payload: StaffProfileCreate, request: Request, db: Session = De
     db.add(profile)
     db.flush()
     _record_assignment(db, profile, current_admin.username, "Profile created", profile.hire_date)
+    applied = tg.auto_apply_level_defaults(db, profile, current_admin.username, "Level default applied automatically when the profile was created")
     db.commit()
     db.refresh(profile)
     log_audit(db, current_admin.username, "staff_created", "staff_profile", profile.id, None)
-    return StaffProfileWriteResponse(message="Staff profile created.", data=_profiles_read(db, scope, [profile])[0])
+    if applied:
+        log_audit(db, current_admin.username, "level_targets_auto_applied", "staff_profile", profile.id, {"targets": applied, "via": "profile created"})
+    return StaffProfileWriteResponse(message="Staff profile created." + (f" {applied} level target(s) applied for this month." if applied else ""), data=_profiles_read(db, scope, [profile])[0])
 
 
 @router.patch("/staff/{profile_id}", response_model=StaffProfileWriteResponse, dependencies=[needs("staff.manage")])
@@ -871,16 +875,22 @@ def update_staff(profile_id: str, payload: StaffProfileUpdate, request: Request,
             raise HTTPException(status_code=422, detail="This person already has a login.")
         changes["admin_user_id"] = _make_login(db, request, current_admin, new_login, who=profile.full_name).id
     before = (profile.unit_id, profile.manager_id, profile.performance_role_id)
+    level_before = profile.level_id
     for field, value in changes.items():
         setattr(profile, field, value)
     if changes.get("status") == "exited":
         profile.is_active = False
     if (profile.unit_id, profile.manager_id, profile.performance_role_id) != before:
         _record_assignment(db, profile, current_admin.username, reason)
+    applied = 0
+    if profile.level_id and profile.level_id != level_before:
+        applied = tg.auto_apply_level_defaults(db, profile, current_admin.username, "Level default applied automatically after a change of level")
     db.commit()
     db.refresh(profile)
     log_audit(db, current_admin.username, "staff_updated", "staff_profile", profile.id, {"fields": sorted(changes)})
-    return StaffProfileWriteResponse(message="Staff profile updated.", data=_profiles_read(db, scope, [profile])[0])
+    if applied:
+        log_audit(db, current_admin.username, "level_targets_auto_applied", "staff_profile", profile.id, {"targets": applied, "via": "level changed"})
+    return StaffProfileWriteResponse(message="Staff profile updated." + (f" {applied} level target(s) applied for this month." if applied else ""), data=_profiles_read(db, scope, [profile])[0])
 
 
 @router.get("/staff/{profile_id}/history", response_model=AssignmentListResponse, dependencies=[manage_access])

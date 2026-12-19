@@ -219,6 +219,47 @@ def plan_level_defaults(db: Session, profiles: list[StaffProfile], effective_fro
     return items
 
 
+LEVEL_DEFAULT_SOURCE = "level_default"
+
+
+def auto_apply_level_defaults(db: Session, profile: StaffProfile, username: str, reason: str, month: date | None = None) -> int:
+    """Gives `profile` the default targets of its level for `month` (default: this month). Returns how many it wrote; never commits.
+
+    Safe by design:
+    * a target someone set on purpose (manual, request, import, bulk, copy-forward, cascade) is NEVER replaced;
+    * only a target that an earlier level default put there is replaced, so moving to another level moves the targets too;
+    * it writes from `month` onwards only, so earlier months keep what they were scored against;
+    * a locked month is left alone, and a person with no level, role or defaults gets nothing.
+    """
+    from app.services.performance_governance import is_locked  # local import: governance pulls in the entries module
+
+    if not profile.is_active or not profile.level_id or not profile.performance_role_id:
+        return 0
+    level = db.get(PerformanceLevel, profile.level_id)
+    if level is None or not level.default_targets:
+        return 0
+    m = first_of_month(month or today_nairobi())
+    if is_locked(db, m):
+        return 0
+    kpis = targetable_kpis(db, profile.performance_role_id)
+    current = in_force_map(db, [profile.id], m)
+    why = clean_reason(reason)
+    written = 0
+    for key, raw in level.default_targets.items():
+        if key not in kpis:
+            continue
+        try:
+            new = clean_value(raw)
+        except TargetError:
+            continue
+        cur = current.get((profile.id, key))
+        if cur is not None and (Decimal(cur.value) == new or cur.source != LEVEL_DEFAULT_SOURCE):
+            continue
+        db.add(PerformanceTarget(profile_id=profile.id, kpi_key=key, effective_from=m, value=new, source=LEVEL_DEFAULT_SOURCE, reason=why, set_by_username=username))
+        written += 1
+    return written
+
+
 def plan_copy_forward(
     db: Session, profiles: list[StaffProfile], source_month: date, effective_from: date, uplift_pct: Any = 0, kpi_key: str | None = None,
 ) -> list[PlanItem]:
