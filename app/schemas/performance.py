@@ -378,6 +378,8 @@ class MyPerformanceResponse(BaseModel):
     team_size: int = 0
     sees_everyone: bool = False
     read_only: bool = False
+    # Whether the warning / celebration visuals show on My Performance (an HR / admin setting; staff cannot switch it).
+    standing_effects: bool = True
 
 
 # ---- Audit --------------------------------------------------------------

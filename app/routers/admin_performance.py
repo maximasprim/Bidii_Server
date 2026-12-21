@@ -384,6 +384,7 @@ def my_performance(db: Session = Depends(get_db), current_admin: AdminUser = Dep
         team_size=max(0, scope.team_size),
         sees_everyone=scope.unrestricted,
         read_only=scope.read_only,
+        standing_effects=bool(get_org_config(db)[0].get("standing_effects", True)),
     )
 
 
