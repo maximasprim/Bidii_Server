@@ -53,7 +53,7 @@ from app.services.loan_search import apply_assignee_filter, apply_branch_filter,
 from app.services.loan_application_presenter import to_loan_application_list_items, to_loan_application_read
 from app.services.notifications import maybe_auto_notify
 from app.services import access_roles, audit_trail
-from app.services.role_permissions import get_effective_menus_for_role, require_any_menu, require_menu_access
+from app.services.role_permissions import PERFORMANCE_ROLE, get_effective_menus_for_role, require_any_menu, require_menu_access
 from app.services.storage import supabase, BUCKET
 
 settings = get_settings()
@@ -112,8 +112,8 @@ def get_dashboard_stats(
         loan_base = loan_base.filter(LoanApplication.assigned_branch_id.in_(current_admin.managed_branch_ids or []))
     elif current_admin.role == "loan_officer":
         loan_base = loan_base.filter(LoanApplication.assigned_branch_id == current_admin.branch_id)
-    elif access_roles.is_custom_role(db, current_admin.role):
-        # A custom role only gets figures for areas it can open: loans per its "loan view", contacts / careers per its menus.
+    elif access_roles.is_custom_role(db, current_admin.role) or current_admin.role == PERFORMANCE_ROLE:
+        # A custom role (and the own-performance "staff" login, which only ever gets its own applications) only gets figures for areas it can open: loans per its "loan view", contacts / careers per its menus.
         # (Built-in roles keep exactly the figures they always had.)
         loan_base = access_roles.apply_custom_loan_view(db, loan_base, current_admin)
         menus = set(get_effective_menus_for_role(db, current_admin.role))

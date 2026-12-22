@@ -383,6 +383,7 @@ def my_performance(db: Session = Depends(get_db), current_admin: AdminUser = Dep
         rating_bands=scale.rating_bands,
         team_size=max(0, scope.team_size),
         sees_everyone=scope.unrestricted,
+        sees_cascade=scope.unrestricted or bool(scope.managed_unit_ids or scope.managed_region_ids),
         read_only=scope.read_only,
         standing_effects=bool(get_org_config(db)[0].get("standing_effects", True)),
     )

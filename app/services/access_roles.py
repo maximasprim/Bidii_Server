@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 from app.models.access_role import AccessRole
 from app.models.admin_user import AdminUser
 from app.models.loan_application import LoanApplication
-from app.services.role_permissions import ALL_ROLES, CONFIGURABLE_ROLES
+from app.services.role_permissions import ALL_ROLES, CONFIGURABLE_ROLES, PERFORMANCE_ROLE
 
 BUILTIN_LABELS: dict[str, str] = {
     "admin": "Admin",
@@ -41,7 +41,7 @@ RESERVED_KEYS: frozenset[str] = frozenset({*BUILTIN_LABELS, "line_manager", "min
 
 KEY_MAX_LEN = 20
 KEY_PATTERN = re.compile(r"^[a-z][a-z0-9_]{2,19}$")
-LOAN_VIEWS = ("none", "own_branch", "all")
+LOAN_VIEWS = ("none", "own", "own_branch", "all")  # "own" = only applications assigned to that person
 
 
 class RoleKeyError(ValueError):
@@ -108,7 +108,10 @@ def role_label(db: Session, role: str) -> str:
 
 
 def loan_view_for(db: Session, role: str) -> str:
-    """'none' for every built-in role (they have their own rules) and for unknown roles; the saved choice for a custom role."""
+    """'none' for every built-in role (they have their own rules) and for unknown roles; the saved choice for a custom role.
+    The "Staff (own performance only)" login never sees the organisation's loans: it gets "own", only the applications assigned to that person."""
+    if role == PERFORMANCE_ROLE:
+        return "own"
     if role in ALL_ROLES:
         return "none"
     row = get_custom_role(db, role)
@@ -142,6 +145,8 @@ def apply_custom_loan_view(db: Session, query, admin: AdminUser):
     view = loan_view_for(db, admin.role)
     if view == "all":
         return query
+    if view == "own":
+        return query.filter(LoanApplication.assigned_loan_officer_id == admin.id)
     if view == "own_branch" and admin.branch_id:
         return query.filter(LoanApplication.assigned_branch_id == admin.branch_id)
     return query.filter(False)  # noqa: E712 - nothing, not everything
@@ -202,6 +207,8 @@ def can_see_application(db: Session, admin: AdminUser, record: LoanApplication) 
     view = loan_view_for(db, admin.role)
     if view == "all":
         return True
+    if view == "own":
+        return record.assigned_loan_officer_id == admin.id
     if view == "own_branch" and admin.branch_id:
         return record.assigned_branch_id == admin.branch_id
     return False

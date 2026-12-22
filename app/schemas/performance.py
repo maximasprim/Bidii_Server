@@ -377,6 +377,8 @@ class MyPerformanceResponse(BaseModel):
     # People other than the caller they may see; the nav uses this to hide an empty Team page.
     team_size: int = 0
     sees_everyone: bool = False
+    # Whether Goal cascading has anything for this person: everyone, or someone who manages a branch / region. Same rule the page's data uses.
+    sees_cascade: bool = False
     read_only: bool = False
     # Whether the warning / celebration visuals show on My Performance (an HR / admin setting; staff cannot switch it).
     standing_effects: bool = True

@@ -192,7 +192,7 @@ def create_role(
     role or pass menus, then everything is tuned on this page like any other role. Administrators only.
     """
     if payload.loan_view not in access_roles.LOAN_VIEWS:
-        raise HTTPException(status_code=422, detail='loan_view must be "none", "own_branch" or "all".')
+        raise HTTPException(status_code=422, detail='loan_view must be "none", "own", "own_branch" or "all".')
     unknown = [k for k in payload.abilities if k not in access_roles.ABILITY_KEYS]
     if unknown:
         raise HTTPException(status_code=422, detail=f"Unknown ability: {', '.join(unknown)}")
@@ -251,7 +251,7 @@ def update_role(
         row.description = payload.description or None
     if payload.loan_view is not None:
         if payload.loan_view not in access_roles.LOAN_VIEWS:
-            raise HTTPException(status_code=422, detail='loan_view must be "none", "own_branch" or "all".')
+            raise HTTPException(status_code=422, detail='loan_view must be "none", "own", "own_branch" or "all".')
         row.loan_view = payload.loan_view
     if payload.abilities is not None:
         unknown = [k for k in payload.abilities if k not in access_roles.ABILITY_KEYS]
