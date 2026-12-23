@@ -136,11 +136,66 @@ def _http(exc: HTTPException) -> Refused:
     return Refused(str(exc.detail) if exc.status_code in (403, 404) else "That could not be read right now.")
 
 
-def t_my_access(db: Session, admin: AdminUser, args: dict, al: Aliases) -> dict:
+# Pages inside Staff Performance. Same rules as the tab bar in PerformanceTabs.tsx:
+# (path, label, what it is, needs-any-of permissions, scope rule)  scope: "team" = has a team or sees everyone, "org" = sees everyone, "cascade" = sees everyone or runs a unit/region
+PERF_PAGES: list[tuple[str, str, str, tuple[str, ...], str | None]] = [
+    ("/admin/performance", "Staff Performance", "Staff in your reporting line: profiles, status and scores.", (), "team"),
+    ("/admin/performance/org", "Organisation chart", "Units, regions and who sits where.", (), None),
+    ("/admin/performance/targets", "Targets", "KPI targets for the people you look after.", (), None),
+    ("/admin/performance/levels", "Levels", "Job levels and their default targets.", ("levels.edit",), None),
+    ("/admin/performance/entries", "Monthly figures", "Enter or review monthly KPI figures.", (), None),
+    ("/admin/performance/reports", "Reports", "Team, unit and organisation performance reports.", (), None),
+    ("/admin/performance/operations", "Operations", "Day-to-day performance operations.", (), None),
+    ("/admin/performance/feedback", "Colleague feedback (360)", "Run and read 360-degree feedback.", ("threesixty.manage",), None),
+    ("/admin/performance/surveys", "Surveys", "Create and manage surveys.", ("surveys.manage",), None),
+    ("/admin/performance/cascade", "Goal cascading", "How goals flow down to units and people.", (), "cascade"),
+    ("/admin/performance/pack", "Board pack", "The monthly board pack.", (), "org"),
+    ("/admin/performance/suggestions", "Suggestions", "Early warnings and follow-ups for your scope.", (), None),
+    ("/admin/performance/appraisals", "Appraisals", "Quarterly appraisals: self-assessment and sign-off.", (), None),
+    ("/admin/performance/governance", "Governance", "Locks, notices, retention and notification status.", ("locks.manage", "governance.notice", "retention.view", "notifications.status"), None),
+    ("/admin/performance/import", "Import from Excel", "Bulk-import performance data.", ("imports.manage",), None),
+]
+
+
+def destinations(db: Session, admin: AdminUser) -> list[dict]:
+    """Every page this person may be sent to: their sidebar menus, plus the Staff Performance tabs they would see."""
     menus = _menus(db, admin)
-    label = dict(MENU_REGISTRY)
-    pages = [{"page": label.get(p, p), "path": p, "what_it_is": PAGE_HELP.get(p, "")} for p in label if p in menus or admin.role == "admin"]
-    return {"role": admin.role, "pages_you_can_open": pages, "today": datetime.now(_NAIROBI).date().isoformat()}
+    is_admin = admin.role == "admin"
+    out: list[dict] = []
+    seen: set[str] = set()
+    for path, label in MENU_REGISTRY:
+        if (is_admin or path in menus) and path not in seen:
+            seen.add(path)
+            out.append({"label": label, "to": path, "what": PAGE_HELP.get(path, "")})
+    if "/admin/my-performance" in menus and "/admin/my-performance/surveys" not in seen:
+        seen.add("/admin/my-performance/surveys")
+        out.append({"label": "Surveys & Campaigns", "to": "/admin/my-performance/surveys", "what": "Surveys and campaigns waiting for you."})
+    if is_admin or menus & {"/admin/performance", "/admin/my-performance"}:
+        from app.services.performance_permissions import effective_for_role
+        from app.services.performance_scope import get_performance_scope
+
+        caps = effective_for_role(db, admin.role)
+        try:
+            scope = get_performance_scope(admin, db)
+            everyone, team, units = bool(scope.unrestricted), max(0, int(scope.team_size or 0)), bool(scope.managed_unit_ids or scope.managed_region_ids)
+        except Exception:  # no profile / scope problem: treat as having nothing extra
+            everyone, team, units = is_admin, 0, False
+        rules = {"team": everyone or team > 0, "org": everyone, "cascade": everyone or units}
+        for path, label, what, needs, rule in PERF_PAGES:
+            if path in seen or (needs and not (set(needs) & caps)) or (rule and not rules[rule]):
+                continue
+            seen.add(path)
+            out.append({"label": label, "to": path, "what": what})
+    return out
+
+
+def t_my_access(db: Session, admin: AdminUser, args: dict, al: Aliases) -> dict:
+    return {
+        "role": admin.role,
+        "pages_you_can_open": destinations(db, admin),
+        "how_to_send_them": 'To take the person to a page, put its "to" value in "links" in your reply. Never print the path in your text.',
+        "today": datetime.now(_NAIROBI).date().isoformat(),
+    }
 
 
 def t_overview_figures(db: Session, admin: AdminUser, args: dict, al: Aliases) -> dict:
@@ -289,12 +344,15 @@ RULES
 - Never guess a figure. If a tool is refused or returns nothing, say plainly that it isn't available to this person, and point them to the right person or page. Never try to work around a refusal.
 - Never reveal or ask for passwords, tokens, ids, or contact details. Never discuss other people's results unless a tool returned them for this person. Staff appear as codes like PERSON_1; use the codes exactly.
 - You can only read. You cannot change records, send messages or approve anything; tell the person which page to use instead.
+- You CAN take people to pages: call my_access to see the pages THIS person may open, then put the chosen "to" values in "links". Never send them anywhere not listed there, and never print page paths or backticks in your text; refer to pages by their names. If a page is not in their list, say their role doesn't include it and who to ask (an administrator or HR).
+- Only state the person's role as it is in ABOUT THE PERSON. Never assume they are an administrator.
 - Be brief and practical: short paragraphs or a short list, plain language, Kenyan shillings as KES. Offer one useful next step when there is one. Lead with the answer.
 - When asked for insights, compare against targets or the previous period, name what changed, and say what to do next. Flag anything that needs attention.
 
 HOW TO REPLY - output ONE JSON object and nothing else:
   {"tool": "<name>", "args": {...}}      to look something up (you may do this up to 3 times), or
-  {"answer": "<your reply for the person, markdown allowed>", "remember": "<optional short note about how to help this person, only if THEY asked you to remember something>"}
+  {"answer": "<your reply for the person, markdown allowed>", "links": ["<a 'to' value from my_access>", ...], "go": true|false, "remember": "<optional short note about how to help this person, only if THEY asked you to remember something>"}
+  "links" is optional (at most 3); each becomes a button. Set "go": true only when the person plainly asked to be taken somewhere ("take me to", "open", "go to") and exactly one page fits.
 """
 
 
@@ -366,8 +424,8 @@ def _clean_note(text: str) -> str | None:
     return t
 
 
-def respond(db: Session, admin: AdminUser, conv: AdvisorConversation, user_text: str) -> tuple[str, str]:
-    """Runs the lookups the model asks for. Returns (answer with codes, answer with names restored). Raises AIProviderError."""
+def respond(db: Session, admin: AdminUser, conv: AdvisorConversation, user_text: str) -> tuple[str, str, list[dict], bool]:
+    """Runs the lookups the model asks for. Returns (answer with codes, answer with names restored, page links, go). Raises AIProviderError."""
     name = provider_name()
     if not name:
         raise AIProviderNotConfiguredError("No AI provider is configured on the server.")
@@ -379,6 +437,8 @@ def respond(db: Session, admin: AdminUser, conv: AdvisorConversation, user_text:
     results: list[tuple[str, dict, str]] = []
     remember: str | None = None
     answer = ""
+    raw_links: list = []
+    go = False
 
     for round_no in range(MAX_TOOL_ROUNDS + 1):
         raw = provider._complete_json(system_prompt=SYSTEM_PROMPT, user_prompt=_build_prompt(db, admin, conv, user_text, results), model=model, timeout_seconds=timeout)  # noqa: SLF001
@@ -389,6 +449,8 @@ def respond(db: Session, admin: AdminUser, conv: AdvisorConversation, user_text:
             continue
         answer = str(step.get("answer") or "").strip()
         remember = step.get("remember") if isinstance(step.get("remember"), str) else None
+        raw_links = step.get("links") if isinstance(step.get("links"), list) else []
+        go = step.get("go") is True
         break
 
     if not answer:
@@ -401,4 +463,10 @@ def respond(db: Session, admin: AdminUser, conv: AdvisorConversation, user_text:
             if have < MAX_MEMORIES:
                 db.add(AdvisorMemory(admin_id=admin.id, note=note))
     conv.aliases = al.dump()
-    return answer[:6000], al.restore(answer)[:6000]
+    # Only pages from this person's own list can become buttons - the model cannot invent or widen a destination.
+    allowed = {d["to"]: d["label"] for d in destinations(db, admin)} if raw_links else {}
+    links: list[dict] = []
+    for to in raw_links:
+        if isinstance(to, str) and to in allowed and all(l["to"] != to for l in links) and len(links) < 3:
+            links.append({"label": allowed[to], "to": to})
+    return answer[:6000], al.restore(answer)[:6000], links, bool(go and len(links) == 1)

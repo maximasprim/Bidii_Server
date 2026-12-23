@@ -15,6 +15,7 @@ Only available when ADVISOR_ENABLED is on and an AI key exists; otherwise /statu
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Response
@@ -47,8 +48,22 @@ def _mine(db: Session, admin: AdminUser, conv_id: str) -> AdvisorConversation:
     return conv
 
 
+_GO = re.compile(r"\n*\[\[go:(/admin[A-Za-z0-9_\-/]*)\|([^\]\n]{1,80})\]\]")
+
+
+def _with_links(text: str, links: list[dict]) -> str:
+    """Page buttons are kept inside the saved reply as [[go:/path|Label]] (no new database column), and split out again on the way back."""
+    return text + "".join(f"\n[[go:{l['to']}|{l['label']}]]" for l in links)
+
+
+def _split_links(content: str) -> tuple[str, list[dict]]:
+    links = [{"to": m.group(1), "label": m.group(2)} for m in _GO.finditer(content)]
+    return _GO.sub("", content).rstrip(), links
+
+
 def _msg(m: AdvisorMessage) -> dict:
-    return {"id": m.id, "role": m.role, "content": m.content, "created_at": m.created_at.isoformat() if m.created_at else None}
+    text, links = _split_links(m.content) if m.role == "assistant" else (m.content, [])
+    return {"id": m.id, "role": m.role, "content": text, "links": links, "created_at": m.created_at.isoformat() if m.created_at else None}
 
 
 @router.get("/status")
@@ -99,7 +114,7 @@ def chat(body: ChatIn, db: Session = Depends(get_db), admin: AdminUser = Depends
         db.flush()
 
     try:
-        safe, shown = advisor.respond(db, admin, conv, text)
+        safe, shown, links, go = advisor.respond(db, admin, conv, text)
     except AIProviderRateLimitError as exc:
         db.rollback()
         raise HTTPException(status_code=429, detail="The AI service is busy. Please try again in a minute.") from exc
@@ -112,10 +127,10 @@ def chat(body: ChatIn, db: Session = Depends(get_db), admin: AdminUser = Depends
 
     now = datetime.now(timezone.utc)
     db.add(AdvisorMessage(conversation_id=conv.id, role="user", content=text, safe_content=advisor.Aliases(conv.aliases).protect(text), created_at=now))
-    db.add(AdvisorMessage(conversation_id=conv.id, role="assistant", content=shown, safe_content=safe, created_at=now + timedelta(milliseconds=1)))
+    db.add(AdvisorMessage(conversation_id=conv.id, role="assistant", content=_with_links(shown, links), safe_content=safe, created_at=now + timedelta(milliseconds=1)))
     conv.updated_at = now
     db.commit()
-    return {"conversation_id": conv.id, "title": conv.title, "reply": shown}
+    return {"conversation_id": conv.id, "title": conv.title, "reply": shown, "links": links, "go": go}
 
 
 @router.get("/memory")
