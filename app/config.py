@@ -65,6 +65,12 @@ class Settings(BaseSettings):
     gemini_default_model: str = "gemini-1.5-flash"
     ai_request_timeout_seconds: int = 30
 
+    # AI Advisor (the floating chat on the dashboard). Off until you set ADVISOR_ENABLED=true AND an AI key above exists.
+    advisor_enabled: bool = False
+    # Public website assistant (no login). Off until PUBLIC_ADVISOR_ENABLED=true AND an AI key exists. Daily cap bounds the AI bill.
+    public_advisor_enabled: bool = False
+    public_advisor_daily_cap: int = 3000
+
     # How many candidates the async batch-screening endpoint
     # (POST /api/admin/ats/screening/jobs/{job_id}/screen-all/async) scores
     # concurrently. Each unit of concurrency makes its own AI provider call,

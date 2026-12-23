@@ -13,6 +13,7 @@ from app.config import get_settings
 from app.database import Base, SessionLocal, engine
 from app.routers import (
     admin,
+    admin_advisor,
     admin_ai,
     admin_ats_config,
     admin_ats_screening,
@@ -38,6 +39,7 @@ from app.routers import (
     loan_applications,
     loan_tiers,
     news,
+    public_advisor,
     sitemap,
 )
 
@@ -62,6 +64,7 @@ if settings.performance_module_enabled:
 
 importlib.import_module("app.models.app_migration")  # registers the one-time-steps table so create_all builds it
 importlib.import_module("app.models.admin_audit_log")  # registers the audit trail table so create_all builds it
+importlib.import_module("app.models.advisor")  # registers the AI advisor tables so create_all builds them
 importlib.import_module("app.models.access_role")  # registers the custom dashboard roles table so create_all builds it
 
 Base.metadata.create_all(bind=engine)
@@ -615,6 +618,7 @@ app.include_router(contact.router)
 app.include_router(loan_applications.router)
 app.include_router(careers.router)
 app.include_router(admin_auth.router)
+app.include_router(admin_advisor.router)
 app.include_router(admin.router)
 app.include_router(news.router)
 app.include_router(sitemap.router)
@@ -633,6 +637,7 @@ app.include_router(admin_ai.router)
 app.include_router(admin_role_permissions.router)
 app.include_router(admin_notifications.router)
 app.include_router(branches.router)
+app.include_router(public_advisor.router)
 app.include_router(admin_branches.router)
 app.include_router(admin_product_routing.router)
 app.include_router(admin_tasks.router)
@@ -644,6 +649,7 @@ if settings.performance_module_enabled:
         admin_performance,
         admin_performance_360,
         admin_performance_appraisals,
+        admin_performance_colleagues,
         admin_performance_cascade,
         admin_performance_entries,
         admin_performance_files,
@@ -678,6 +684,7 @@ if settings.performance_module_enabled:
     app.include_router(admin_performance_notifications.router)
     app.include_router(admin_performance_ops.router)
     app.include_router(admin_performance_360.router)
+    app.include_router(admin_performance_colleagues.router)
     app.include_router(admin_performance_surveys.router)
     app.include_router(admin_performance_cascade.router)
     app.include_router(admin_performance_pack.router)
